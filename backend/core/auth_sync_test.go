@@ -257,7 +257,7 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 			w.GetString("source_plugin") != "github" ||
 			w.GetString("source_target") != `{"repo":"danysz/versionradar"}` ||
 			w.GetString("version_strategy") != "git_file" ||
-			w.GetString("version_config") != `{"branch":"main","file_path":"versionradar-website/index.html","regex":"nav-version-badge\">([^<]+)<"}` {
+			w.GetString("version_config") != `{"branch":"main","file_path":"website/index.html","regex":"nav-version-badge\">([^<]+)<"}` {
 			t.Fatalf("unexpected seeded VersionRadar Website product: %v", w)
 		}
 

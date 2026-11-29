@@ -662,7 +662,7 @@ func (s *Service) seedDefaultRadar(user *core.Record) {
 			websiteRadar["source_plugin"] = "github"
 			websiteRadar["source_target"] = `{"repo":"danysz/versionradar"}`
 			websiteRadar["version_strategy"] = "git_file"
-			websiteRadar["version_config"] = `{"branch":"main","file_path":"versionradar-website/index.html","regex":"nav-version-badge\">([^<]+)<"}`
+			websiteRadar["version_config"] = `{"branch":"main","file_path":"website/index.html","regex":"nav-version-badge\">([^<]+)<"}`
 		}
 
 		proRadar := map[string]any{
