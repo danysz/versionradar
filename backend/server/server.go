@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,10 +29,10 @@ import (
 	"github.com/danysz/versionradar/backend/plugins/providers/cloudflare"
 	"github.com/danysz/versionradar/backend/plugins/providers/firebase"
 	"github.com/danysz/versionradar/backend/plugins/providers/gcp"
-	"github.com/danysz/versionradar/backend/plugins/providers/googleplay"
-	"github.com/danysz/versionradar/backend/plugins/providers/heroku"
 	"github.com/danysz/versionradar/backend/plugins/providers/githubactions"
 	"github.com/danysz/versionradar/backend/plugins/providers/gitlabci"
+	"github.com/danysz/versionradar/backend/plugins/providers/googleplay"
+	"github.com/danysz/versionradar/backend/plugins/providers/heroku"
 	"github.com/danysz/versionradar/backend/plugins/providers/httpprobe"
 	"github.com/danysz/versionradar/backend/plugins/providers/neon"
 	"github.com/danysz/versionradar/backend/plugins/providers/netlify"
@@ -198,8 +200,10 @@ func New(opts Options) (*pocketbase.PocketBase, *core.Service, error) {
 	app := pocketbase.New()
 	var publicURLFlag string
 	var noOpenFlag bool
+	var tunnelEnabled bool
 	app.RootCmd.PersistentFlags().StringVar(&publicURLFlag, "public-url", "", "Public URL for webhooks (e.g. https://xyz.trycloudflare.com)")
 	app.RootCmd.PersistentFlags().BoolVar(&noOpenFlag, "no-open", false, "Disable automatically opening the browser on serve")
+	app.RootCmd.PersistentFlags().BoolVar(&tunnelEnabled, "tunnel", true, "Automatically start a Cloudflare Quick Tunnel when no --public-url is set")
 
 	encKey := os.Getenv("VR_ENCRYPTION_KEY")
 	if encKey == "" {
@@ -233,20 +237,49 @@ func New(opts Options) (*pocketbase.PocketBase, *core.Service, error) {
 		Entitlements: opts.Entitlements,
 		PublicURL:    publicURL,
 	}
+	tunnelMgr := NewTunnelManager(app.DataDir(), app.Logger())
+	tunnelCtx, cancelTunnel := context.WithCancel(context.Background())
+
 	app.OnServe().BindFunc(func(se *pbcore.ServeEvent) error {
 		if publicURLFlag != "" {
-			svc.PublicURL = strings.TrimRight(publicURLFlag, "/")
+			svc.SetPublicURL(strings.TrimRight(publicURLFlag, "/"))
 		}
+		se.Router.GET(core.APIPrefix+"/version", func(e *pbcore.RequestEvent) error {
+			return e.JSON(http.StatusOK, map[string]string{
+				"version": "v0.1.0",
+				"commit":  "c49299a",
+				"status":  "ok",
+				"app":     "VersionRadar",
+			})
+		})
 		if err := se.Next(); err != nil {
 			return err
+		}
+		if tunnelEnabled && svc.GetPublicURL() == "" && flag.Lookup("test.v") == nil {
+			listenAddr := resolveTunnelListenAddr(se)
+			go func() {
+				if err := tunnelMgr.Start(tunnelCtx, listenAddr, func(url string) {
+					svc.SetPublicURL(url)
+					app.Logger().Info("Cloudflare Quick Tunnel ready: " + url)
+				}); err != nil && tunnelCtx.Err() == nil {
+					app.Logger().Warn("Cloudflare Quick Tunnel exited", "error", err)
+				}
+			}()
 		}
 		if flag.Lookup("test.v") == nil && !noOpenFlag {
 			go func() {
 				time.Sleep(400 * time.Millisecond)
-				openBrowser(resolveBrowseURL(app, se, svc.PublicURL))
+				openBrowser(resolveBrowseURL(app, se, svc.GetPublicURL()))
 			}()
 		}
 		return nil
+	})
+	app.OnTerminate().BindFunc(func(te *pbcore.TerminateEvent) error {
+		cancelTunnel()
+		if err := tunnelMgr.Stop(); err != nil {
+			app.Logger().Warn("Failed to stop Cloudflare Quick Tunnel", "error", err)
+		}
+		return te.Next()
 	})
 	registerBranding(app)
 	svc.Bind(app)
@@ -254,6 +287,20 @@ func New(opts Options) (*pocketbase.PocketBase, *core.Service, error) {
 		return nil, nil, err
 	}
 	return app, svc, nil
+}
+
+func resolveTunnelListenAddr(se *pbcore.ServeEvent) string {
+	if se != nil && se.Server != nil && se.Server.Addr != "" {
+		host, port, err := net.SplitHostPort(se.Server.Addr)
+		if err == nil && port != "" {
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				host = "127.0.0.1"
+			}
+			return net.JoinHostPort(host, port)
+		}
+		return se.Server.Addr
+	}
+	return DefaultHTTPAddr
 }
 
 func resolveBrowseURL(app pbcore.App, se *pbcore.ServeEvent, publicURL string) string {

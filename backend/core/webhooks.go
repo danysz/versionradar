@@ -15,8 +15,8 @@ import (
 )
 
 func (s *Service) basePublicURL(e *core.RequestEvent) string {
-	if s.PublicURL != "" {
-		return strings.TrimRight(s.PublicURL, "/")
+	if pubURL := s.GetPublicURL(); pubURL != "" {
+		return strings.TrimRight(pubURL, "/")
 	}
 	if env := strings.TrimSpace(os.Getenv("VR_PUBLIC_URL")); env != "" {
 		return strings.TrimRight(env, "/")

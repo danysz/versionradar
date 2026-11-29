@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -29,8 +30,21 @@ type Service struct {
 	Notifiers          *NotifierRegistry
 	Entitlements       EntitlementChecker
 	Cipher             *Cipher
+	publicURLMu        sync.RWMutex
 	PublicURL          string        // optional override (env VR_PUBLIC_URL)
 	SourcePollInterval time.Duration // cooldown between source checks for radars without webhooks (default 25s)
+}
+
+func (s *Service) GetPublicURL() string {
+	s.publicURLMu.RLock()
+	defer s.publicURLMu.RUnlock()
+	return s.PublicURL
+}
+
+func (s *Service) SetPublicURL(url string) {
+	s.publicURLMu.Lock()
+	defer s.publicURLMu.Unlock()
+	s.PublicURL = url
 }
 
 func (s *Service) entitlements() EntitlementChecker {
@@ -602,11 +616,25 @@ func (s *Service) seedDefaultRadar(user *core.Record) {
 		return true
 	}
 
+	hasSource := func(name string) bool {
+		if s.Sources == nil {
+			return false
+		}
+		_, ok := s.Sources.Get(name)
+		return ok
+	}
+	hasStrategy := func(name string) bool {
+		if s.Strategies == nil {
+			return false
+		}
+		_, ok := s.Strategies.Get(name)
+		return ok
+	}
+
 	seeded := false
 
 	if _, ok := s.Registry.Get("github_actions"); ok &&
-		s.Sources != nil && func() bool { _, ok := s.Sources.Get("github"); return ok }() &&
-		s.Strategies != nil && func() bool { _, ok := s.Strategies.Get("git_branch_commit"); return ok }() {
+		hasSource("github") && hasStrategy("git_branch_commit") {
 		if ensurePlugin("github_actions") {
 			if createRadar(map[string]any{
 				"name":             "VersionRadar",
@@ -624,21 +652,33 @@ func (s *Service) seedDefaultRadar(user *core.Record) {
 	}
 
 	if _, ok := s.Registry.Get("http_probe"); ok && ensurePlugin("http_probe") {
-		httpRadars := []map[string]any{
-			{
-				"name":        "VersionRadar Website",
-				"description": "VersionRadar homepage on Cloudflare Pages (versionradar.app)",
-				"plugin_name": "http_probe",
-				"target":      `{"url":"https://versionradar.app","regex":"<title>([^<—]+)"}`,
-			},
-			{
-				"name":        "VersionRadar Pro",
-				"description": "VersionRadar Pro API health monitor (api.versionradar.app)",
-				"plugin_name": "http_probe",
-				"target":      `{"url":"https://api.versionradar.app/api/health","json_path":"message"}`,
-			},
+		websiteRadar := map[string]any{
+			"name":        "VersionRadar Website",
+			"description": "VersionRadar homepage on Cloudflare Pages (versionradar.app)",
+			"plugin_name": "http_probe",
+			"target":      `{"url":"https://versionradar.app","regex":"nav-version-badge\">([^<]+)<"}`,
 		}
-		for _, r := range httpRadars {
+		if hasSource("github") && hasStrategy("git_file") {
+			websiteRadar["source_plugin"] = "github"
+			websiteRadar["source_target"] = `{"repo":"danysz/versionradar"}`
+			websiteRadar["version_strategy"] = "git_file"
+			websiteRadar["version_config"] = `{"branch":"main","file_path":"versionradar-website/index.html","regex":"nav-version-badge\">([^<]+)<"}`
+		}
+
+		proRadar := map[string]any{
+			"name":        "VersionRadar Pro",
+			"description": "VersionRadar Pro API health monitor (api.versionradar.app)",
+			"plugin_name": "http_probe",
+			"target":      `{"url":"http://127.0.0.1:18899/api/v1/version","json_path":"version"}`,
+		}
+		if hasSource("github") && hasStrategy("git_branch_commit") {
+			proRadar["source_plugin"] = "github"
+			proRadar["source_target"] = `{"repo":"danysz/versionradar"}`
+			proRadar["version_strategy"] = "git_branch_commit"
+			proRadar["version_config"] = `{"branch":"main"}`
+		}
+
+		for _, r := range []map[string]any{websiteRadar, proRadar} {
 			if createRadar(r) {
 				seeded = true
 			}

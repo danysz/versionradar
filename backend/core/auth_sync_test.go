@@ -253,14 +253,22 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 		w := byName["VersionRadar Website"]
 		if w == nil ||
 			w.GetString("plugin_name") != "http_probe" ||
-			w.GetString("target") != `{"url":"https://versionradar.app","regex":"<title>([^<—]+)"}` {
+			w.GetString("target") != `{"url":"https://versionradar.app","regex":"nav-version-badge\">([^<]+)<"}` ||
+			w.GetString("source_plugin") != "github" ||
+			w.GetString("source_target") != `{"repo":"danysz/versionradar"}` ||
+			w.GetString("version_strategy") != "git_file" ||
+			w.GetString("version_config") != `{"branch":"main","file_path":"versionradar-website/index.html","regex":"nav-version-badge\">([^<]+)<"}` {
 			t.Fatalf("unexpected seeded VersionRadar Website product: %v", w)
 		}
 
 		pro := byName["VersionRadar Pro"]
 		if pro == nil ||
 			pro.GetString("plugin_name") != "http_probe" ||
-			pro.GetString("target") != `{"url":"https://api.versionradar.app/api/health","json_path":"message"}` {
+			pro.GetString("target") != `{"url":"http://127.0.0.1:18899/api/v1/version","json_path":"version"}` ||
+			pro.GetString("source_plugin") != "github" ||
+			pro.GetString("source_target") != `{"repo":"danysz/versionradar"}` ||
+			pro.GetString("version_strategy") != "git_branch_commit" ||
+			pro.GetString("version_config") != `{"branch":"main"}` {
 			t.Fatalf("unexpected seeded VersionRadar Pro product: %v", pro)
 		}
 
