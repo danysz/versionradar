@@ -549,22 +549,11 @@ func (s *Service) syncSuperuserToUser(superRecord *core.Record) {
 	s.seedDefaultRadar(user)
 }
 
-// seedDefaultRadar creates a self-tracking "VersionRadar" radar and enables github_actions
-// when a newly created user has no products yet and the required plugins are registered.
+// seedDefaultRadar creates default self-tracking radars ("VersionRadar", "VersionRadar Website",
+// and "VersionRadar Pro") and enables their required plugins when a newly created user has no
+// products yet and the required plugins are registered.
 func (s *Service) seedDefaultRadar(user *core.Record) {
-	if user == nil || user.Id == "" {
-		return
-	}
-	if s.Registry == nil || s.Sources == nil || s.Strategies == nil {
-		return
-	}
-	if _, ok := s.Registry.Get("github_actions"); !ok {
-		return
-	}
-	if _, ok := s.Sources.Get("github"); !ok {
-		return
-	}
-	if _, ok := s.Strategies.Get("git_branch_commit"); !ok {
+	if user == nil || user.Id == "" || s.Registry == nil {
 		return
 	}
 
@@ -573,43 +562,89 @@ func (s *Service) seedDefaultRadar(user *core.Record) {
 		return
 	}
 
-	if _, err := s.App.FindFirstRecordByFilter("user_plugins", "user = {:u} && plugin_name = {:n}",
-		map[string]any{"u": user.Id, "n": "github_actions"}); err != nil {
-		upCol, err := s.App.FindCollectionByNameOrId("user_plugins")
-		if err != nil {
-			return
-		}
-		up := core.NewRecord(upCol)
-		up.Set("user", user.Id)
-		up.Set("plugin_name", "github_actions")
-		up.Set("is_enabled", true)
-		up.Set("config_json", "{}")
-		if err := s.App.Save(up); err != nil {
-			s.App.Logger().Warn("seed: save user_plugins failed", "user", user.Id, "err", err)
-			return
-		}
-	}
-
 	prodCol, err := s.App.FindCollectionByNameOrId("products")
 	if err != nil {
 		return
 	}
-	prod := core.NewRecord(prodCol)
-	prod.Set("user", user.Id)
-	prod.Set("name", "VersionRadar")
-	prod.Set("description", "Self-tracking radar for VersionRadar releases and CI workflow")
-	prod.Set("plugin_name", "github_actions")
-	prod.Set("target", `{"repo":"danysz/versionradar"}`)
-	prod.Set("source_plugin", "github")
-	prod.Set("source_target", `{"repo":"danysz/versionradar"}`)
-	prod.Set("version_strategy", "git_branch_commit")
-	prod.Set("version_config", `{"branch":"main"}`)
-	if err := s.App.Save(prod); err != nil {
-		s.App.Logger().Warn("seed: save product failed", "user", user.Id, "err", err)
-		return
+
+	ensurePlugin := func(pluginName string) bool {
+		if _, err := s.App.FindFirstRecordByFilter("user_plugins", "user = {:u} && plugin_name = {:n}",
+			map[string]any{"u": user.Id, "n": pluginName}); err == nil {
+			return true
+		}
+		upCol, err := s.App.FindCollectionByNameOrId("user_plugins")
+		if err != nil {
+			return false
+		}
+		up := core.NewRecord(upCol)
+		up.Set("user", user.Id)
+		up.Set("plugin_name", pluginName)
+		up.Set("is_enabled", true)
+		up.Set("config_json", "{}")
+		if err := s.App.Save(up); err != nil {
+			s.App.Logger().Warn("seed: save user_plugins failed", "user", user.Id, "plugin", pluginName, "err", err)
+			return false
+		}
+		return true
 	}
 
-	if flag.Lookup("test.v") == nil {
+	createRadar := func(fields map[string]any) bool {
+		prod := core.NewRecord(prodCol)
+		prod.Set("user", user.Id)
+		for k, v := range fields {
+			prod.Set(k, v)
+		}
+		if err := s.App.Save(prod); err != nil {
+			s.App.Logger().Warn("seed: save product failed", "user", user.Id, "name", fields["name"], "err", err)
+			return false
+		}
+		return true
+	}
+
+	seeded := false
+
+	if _, ok := s.Registry.Get("github_actions"); ok &&
+		s.Sources != nil && func() bool { _, ok := s.Sources.Get("github"); return ok }() &&
+		s.Strategies != nil && func() bool { _, ok := s.Strategies.Get("git_branch_commit"); return ok }() {
+		if ensurePlugin("github_actions") {
+			if createRadar(map[string]any{
+				"name":             "VersionRadar",
+				"description":      "Self-tracking radar for VersionRadar releases and CI workflow",
+				"plugin_name":      "github_actions",
+				"target":           `{"repo":"danysz/versionradar"}`,
+				"source_plugin":    "github",
+				"source_target":    `{"repo":"danysz/versionradar"}`,
+				"version_strategy": "git_branch_commit",
+				"version_config":   `{"branch":"main"}`,
+			}) {
+				seeded = true
+			}
+		}
+	}
+
+	if _, ok := s.Registry.Get("http_probe"); ok && ensurePlugin("http_probe") {
+		httpRadars := []map[string]any{
+			{
+				"name":        "VersionRadar Website",
+				"description": "VersionRadar homepage on Cloudflare Pages (versionradar.app)",
+				"plugin_name": "http_probe",
+				"target":      `{"url":"https://versionradar.app","regex":"<title>([^<—]+)"}`,
+			},
+			{
+				"name":        "VersionRadar Pro",
+				"description": "VersionRadar Pro API health monitor (api.versionradar.app)",
+				"plugin_name": "http_probe",
+				"target":      `{"url":"https://api.versionradar.app/api/health","json_path":"message"}`,
+			},
+		}
+		for _, r := range httpRadars {
+			if createRadar(r) {
+				seeded = true
+			}
+		}
+	}
+
+	if seeded && flag.Lookup("test.v") == nil {
 		go func(uid string) {
 			_, _, _, _ = s.SyncUser(uid)
 		}(user.Id)

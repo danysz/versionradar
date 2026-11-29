@@ -187,6 +187,11 @@ type stubGHActions struct{ core.Stub }
 func (stubGHActions) Name() string    { return "github_actions" }
 func (stubGHActions) Version() string { return "1.0.0" }
 
+type stubHTTPProbe struct{ core.Stub }
+
+func (stubHTTPProbe) Name() string    { return "http_probe" }
+func (stubHTTPProbe) Version() string { return "1.0.0" }
+
 type stubGitHubSource struct{ core.SourceStub }
 
 func (stubGitHubSource) Name() string          { return "github" }
@@ -212,7 +217,7 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 	svc := &core.Service{
 		App:        app,
 		Cipher:     cipher,
-		Registry:   core.NewRegistry(stubGHActions{}),
+		Registry:   core.NewRegistry(stubGHActions{}, stubHTTPProbe{}),
 		Sources:    core.NewSourceRegistry(stubGitHubSource{}),
 		Strategies: core.NewStrategyRegistry(strategies.All()...),
 		Notifiers:  core.NewNotifierRegistry(),
@@ -225,11 +230,16 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to query products: %v", err)
 		}
-		if len(products) != 1 {
-			t.Fatalf("expected 1 seeded product, got %d", len(products))
+		if len(products) != 3 {
+			t.Fatalf("expected 3 seeded products, got %d", len(products))
 		}
-		p := products[0]
-		if p.GetString("name") != "VersionRadar" ||
+		byName := map[string]*pbcore.Record{}
+		for _, p := range products {
+			byName[p.GetString("name")] = p
+		}
+
+		p := byName["VersionRadar"]
+		if p == nil ||
 			p.GetString("description") != "Self-tracking radar for VersionRadar releases and CI workflow" ||
 			p.GetString("plugin_name") != "github_actions" ||
 			p.GetString("target") != `{"repo":"danysz/versionradar"}` ||
@@ -237,23 +247,36 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 			p.GetString("source_target") != `{"repo":"danysz/versionradar"}` ||
 			p.GetString("version_strategy") != "git_branch_commit" ||
 			p.GetString("version_config") != `{"branch":"main"}` {
-			t.Fatalf("unexpected seeded product fields: name=%q desc=%q plugin=%q target=%q src=%q srcTarget=%q strat=%q verCfg=%q",
-				p.GetString("name"), p.GetString("description"), p.GetString("plugin_name"),
-				p.GetString("target"), p.GetString("source_plugin"), p.GetString("source_target"),
-				p.GetString("version_strategy"), p.GetString("version_config"))
+			t.Fatalf("unexpected seeded VersionRadar product: %v", p)
 		}
 
-		up, err := app.FindFirstRecordByFilter("user_plugins", "user = {:u} && plugin_name = {:n}",
-			map[string]any{"u": userID, "n": "github_actions"})
-		if err != nil {
-			t.Fatalf("expected seeded user_plugins record for github_actions: %v", err)
+		w := byName["VersionRadar Website"]
+		if w == nil ||
+			w.GetString("plugin_name") != "http_probe" ||
+			w.GetString("target") != `{"url":"https://versionradar.app","regex":"<title>([^<—]+)"}` {
+			t.Fatalf("unexpected seeded VersionRadar Website product: %v", w)
 		}
-		if !up.GetBool("is_enabled") {
-			t.Fatal("expected seeded github_actions user_plugin to be enabled")
+
+		pro := byName["VersionRadar Pro"]
+		if pro == nil ||
+			pro.GetString("plugin_name") != "http_probe" ||
+			pro.GetString("target") != `{"url":"https://api.versionradar.app/api/health","json_path":"message"}` {
+			t.Fatalf("unexpected seeded VersionRadar Pro product: %v", pro)
 		}
-		plain, err := cipher.Decrypt(up.GetString("config_json"))
-		if err != nil || plain != "{}" {
-			t.Fatalf("expected decrypted config_json to be \"{}\", got %q (err=%v)", plain, err)
+
+		for _, pluginName := range []string{"github_actions", "http_probe"} {
+			up, err := app.FindFirstRecordByFilter("user_plugins", "user = {:u} && plugin_name = {:n}",
+				map[string]any{"u": userID, "n": pluginName})
+			if err != nil {
+				t.Fatalf("expected seeded user_plugins record for %s: %v", pluginName, err)
+			}
+			if !up.GetBool("is_enabled") {
+				t.Fatalf("expected seeded %s user_plugin to be enabled", pluginName)
+			}
+			plain, err := cipher.Decrypt(up.GetString("config_json"))
+			if err != nil || plain != "{}" {
+				t.Fatalf("expected decrypted %s config_json to be \"{}\", got %q (err=%v)", pluginName, plain, err)
+			}
 		}
 	}
 
