@@ -145,7 +145,7 @@ VersionRadar follows an **Open-Core** model:
   - **Enterprise Providers**: Live Google Cloud Run revision traffic routing & percentage, Apple TestFlight internal & external beta builds.
   - **Outbound Alert Channels**: Slack attachments, Discord rich embeds, and Telegram bots.
   - **Workspaces & RBAC**: Team sharing and permission control.
-  - **Dual Licensing**: Fully managed SaaS (`dash.versionradar.app`) or offline Ed25519 air-gapped self-hosted license keys.
+  - **Dual Licensing**: Fully managed SaaS (`app.versionradar.app`, with `dash.versionradar.app` reserved for Pro license management) or offline Ed25519 air-gapped self-hosted license keys.
 
 See [docs/open-core.md](docs/open-core.md) for architectural details.
 
