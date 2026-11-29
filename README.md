@@ -146,6 +146,7 @@ VersionRadar follows an **Open-Core** model:
   - **Outbound Alert Channels**: Slack attachments, Discord rich embeds, and Telegram bots.
   - **Workspaces & RBAC**: Team sharing and permission control.
   - **Dual Licensing**: Fully managed SaaS (`app.versionradar.app`, with `dash.versionradar.app` reserved for Pro license management) or offline Ed25519 air-gapped self-hosted license keys.
+  - **Marketing Website (`versionradar.app`)**: Displays the current working version badge (`v0.1.0` + short commit SHA) in the navbar, hero badge, and footer.
 
 See [docs/open-core.md](docs/open-core.md) for architectural details.
 
