@@ -669,13 +669,13 @@ func (s *Service) seedDefaultRadar(user *core.Record) {
 			"name":        "VersionRadar Pro",
 			"description": "VersionRadar Pro API health monitor (api.versionradar.app)",
 			"plugin_name": "http_probe",
-			"target":      `{"url":"http://127.0.0.1:18899/api/v1/version","json_path":"version"}`,
+			"target":      `{"url":"http://127.0.0.1:18899/api/v1/version","json_path":"version","commit_path":"commit"}`,
 		}
-		if hasSource("github") && hasStrategy("git_branch_commit") {
+		if hasSource("github") && hasStrategy("git_tag") {
 			proRadar["source_plugin"] = "github"
 			proRadar["source_target"] = `{"repo":"danysz/versionradar"}`
-			proRadar["version_strategy"] = "git_branch_commit"
-			proRadar["version_config"] = `{"branch":"main"}`
+			proRadar["version_strategy"] = "git_tag"
+			proRadar["version_config"] = `{"tag_prefix":"v"}`
 		}
 
 		for _, r := range []map[string]any{websiteRadar, proRadar} {

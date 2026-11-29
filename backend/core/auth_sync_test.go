@@ -264,11 +264,11 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 		pro := byName["VersionRadar Pro"]
 		if pro == nil ||
 			pro.GetString("plugin_name") != "http_probe" ||
-			pro.GetString("target") != `{"url":"http://127.0.0.1:18899/api/v1/version","json_path":"version"}` ||
+			pro.GetString("target") != `{"url":"http://127.0.0.1:18899/api/v1/version","json_path":"version","commit_path":"commit"}` ||
 			pro.GetString("source_plugin") != "github" ||
 			pro.GetString("source_target") != `{"repo":"danysz/versionradar"}` ||
-			pro.GetString("version_strategy") != "git_branch_commit" ||
-			pro.GetString("version_config") != `{"branch":"main"}` {
+			pro.GetString("version_strategy") != "git_tag" ||
+			pro.GetString("version_config") != `{"tag_prefix":"v"}` {
 			t.Fatalf("unexpected seeded VersionRadar Pro product: %v", pro)
 		}
 
