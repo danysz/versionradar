@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -9,12 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/apis"
 	pbcore "github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 
 	"github.com/danysz/versionradar/backend/core"
 	_ "github.com/danysz/versionradar/backend/pb_migrations"
+	"github.com/danysz/versionradar/backend/strategies"
 )
 
 func newAuthTestApp(t *testing.T) (*tests.TestApp, http.Handler) {
@@ -177,4 +180,118 @@ func TestEnsureAdminSyncsToUsers(t *testing.T) {
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("expected HTTP 200 and token for ensureAdmin user, got status=%d token=%q body=%s", status, token, rawBody)
 	}
+}
+
+type stubGHActions struct{ core.Stub }
+
+func (stubGHActions) Name() string    { return "github_actions" }
+func (stubGHActions) Version() string { return "1.0.0" }
+
+type stubGitHubSource struct{ core.SourceStub }
+
+func (stubGitHubSource) Name() string          { return "github" }
+func (stubGitHubSource) Version() string       { return "1.0.0" }
+func (stubGitHubSource) ConfigFields() []core.Field { return nil }
+func (stubGitHubSource) TargetFields() []core.Field { return nil }
+func (stubGitHubSource) OpenRepo(context.Context, map[string]any, map[string]any) (core.RepoClient, error) {
+	return nil, nil
+}
+
+func TestAutoSeedDefaultVersionRadar(t *testing.T) {
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("failed to create test app: %v", err)
+	}
+	defer app.Cleanup()
+
+	cipher, err := core.NewCipher(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+	if err != nil {
+		t.Fatalf("failed to create cipher: %v", err)
+	}
+
+	svc := &core.Service{
+		App:        app,
+		Cipher:     cipher,
+		Registry:   core.NewRegistry(stubGHActions{}),
+		Sources:    core.NewSourceRegistry(stubGitHubSource{}),
+		Strategies: core.NewStrategyRegistry(strategies.All()...),
+		Notifiers:  core.NewNotifierRegistry(),
+	}
+	svc.Bind(app)
+
+	assertSeeded := func(t *testing.T, userID string) {
+		t.Helper()
+		products, err := app.FindAllRecords("products", dbx.HashExp{"user": userID})
+		if err != nil {
+			t.Fatalf("failed to query products: %v", err)
+		}
+		if len(products) != 1 {
+			t.Fatalf("expected 1 seeded product, got %d", len(products))
+		}
+		p := products[0]
+		if p.GetString("name") != "VersionRadar" ||
+			p.GetString("description") != "Self-tracking radar for VersionRadar releases and CI workflow" ||
+			p.GetString("plugin_name") != "github_actions" ||
+			p.GetString("target") != `{"repo":"danysz/versionradar"}` ||
+			p.GetString("source_plugin") != "github" ||
+			p.GetString("source_target") != `{"repo":"danysz/versionradar"}` ||
+			p.GetString("version_strategy") != "git_branch_commit" ||
+			p.GetString("version_config") != `{"branch":"main"}` {
+			t.Fatalf("unexpected seeded product fields: name=%q desc=%q plugin=%q target=%q src=%q srcTarget=%q strat=%q verCfg=%q",
+				p.GetString("name"), p.GetString("description"), p.GetString("plugin_name"),
+				p.GetString("target"), p.GetString("source_plugin"), p.GetString("source_target"),
+				p.GetString("version_strategy"), p.GetString("version_config"))
+		}
+
+		up, err := app.FindFirstRecordByFilter("user_plugins", "user = {:u} && plugin_name = {:n}",
+			map[string]any{"u": userID, "n": "github_actions"})
+		if err != nil {
+			t.Fatalf("expected seeded user_plugins record for github_actions: %v", err)
+		}
+		if !up.GetBool("is_enabled") {
+			t.Fatal("expected seeded github_actions user_plugin to be enabled")
+		}
+		plain, err := cipher.Decrypt(up.GetString("config_json"))
+		if err != nil || plain != "{}" {
+			t.Fatalf("expected decrypted config_json to be \"{}\", got %q (err=%v)", plain, err)
+		}
+	}
+
+	// 1. Superuser creation syncs to users and auto-seeds VersionRadar radar.
+	superCol, err := app.FindCollectionByNameOrId(pbcore.CollectionNameSuperusers)
+	if err != nil {
+		t.Fatalf("failed to find superusers collection: %v", err)
+	}
+	super := pbcore.NewRecord(superCol)
+	super.SetEmail("seed-admin@versionradar.local")
+	super.SetPassword("super-secret-password-1")
+	if err := app.Save(super); err != nil {
+		t.Fatalf("failed to save superuser: %v", err)
+	}
+
+	adminUser, err := app.FindAuthRecordByEmail("users", "seed-admin@versionradar.local")
+	if err != nil {
+		t.Fatalf("expected synced user for superuser: %v", err)
+	}
+	assertSeeded(t, adminUser.Id)
+
+	// Updating superuser does not duplicate the seeded product.
+	super.SetPassword("super-secret-password-2")
+	if err := app.Save(super); err != nil {
+		t.Fatalf("failed to update superuser: %v", err)
+	}
+	assertSeeded(t, adminUser.Id)
+
+	// 2. Direct user creation (e.g. signup) also auto-seeds when the user has 0 products.
+	usersCol, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatalf("failed to find users collection: %v", err)
+	}
+	regular := pbcore.NewRecord(usersCol)
+	regular.SetEmail("signup@versionradar.local")
+	regular.SetPassword("signup-password-123")
+	if err := app.Save(regular); err != nil {
+		t.Fatalf("failed to save regular user: %v", err)
+	}
+	assertSeeded(t, regular.Id)
 }

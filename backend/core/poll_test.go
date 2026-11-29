@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -280,5 +281,115 @@ func TestSyncActiveBuilds(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("StartAdaptiveWatcher did not stop on stopCh close")
+	}
+}
+
+type publicPollPlugin struct {
+	core.Stub
+	name    string
+	needTok bool
+	gotCfgs []map[string]any
+}
+
+func (p *publicPollPlugin) Name() string    { return p.name }
+func (p *publicPollPlugin) Version() string { return "1.0.0" }
+func (p *publicPollPlugin) CheckStatus(_ context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
+	p.gotCfgs = append(p.gotCfgs, cfg)
+	if p.needTok && core.Str(cfg, "token") == "" {
+		return nil, errors.New("token required")
+	}
+	var out []core.DeploymentEvent
+	for _, t := range core.Targets(cfg) {
+		out = append(out, core.DeploymentEvent{
+			ProductID:  core.Str(t, "product"),
+			ExternalID: "run-1",
+			Platform:   p.name,
+			Status:     core.StatusSuccess,
+			Version:    "abc1234",
+		})
+	}
+	return out, nil
+}
+
+func TestPollEmptyConfigSupportsPublicPluginsAndPropagatesErrors(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	cipher, _ := core.NewCipher(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+	pubPlugin := &publicPollPlugin{name: "public_ci"}
+	privPlugin := &publicPollPlugin{name: "private_ci", needTok: true}
+	svc := &core.Service{
+		App:        app,
+		Registry:   core.NewRegistry(pubPlugin, privPlugin),
+		Sources:    core.NewSourceRegistry(),
+		Strategies: core.NewStrategyRegistry(),
+		Cipher:     cipher,
+	}
+	svc.Bind(app)
+
+	users, _ := app.FindCollectionByNameOrId("users")
+	u := pbcore.NewRecord(users)
+	u.SetEmail("public@b.co")
+	u.SetPassword("password123")
+	if err := app.Save(u); err != nil {
+		t.Fatal(err)
+	}
+
+	products, _ := app.FindCollectionByNameOrId("products")
+	pubRadar := pbcore.NewRecord(products)
+	pubRadar.Set("user", u.Id)
+	pubRadar.Set("name", "pub-repo")
+	pubRadar.Set("plugin_name", "public_ci")
+	pubRadar.Set("target", `{"repo":"danysz/versionradar"}`)
+	if err := app.Save(pubRadar); err != nil {
+		t.Fatal(err)
+	}
+
+	privRadar := pbcore.NewRecord(products)
+	privRadar.Set("user", u.Id)
+	privRadar.Set("name", "priv-app")
+	privRadar.Set("plugin_name", "private_ci")
+	privRadar.Set("target", `{"app":"x"}`)
+	if err := app.Save(privRadar); err != nil {
+		t.Fatal(err)
+	}
+
+	ups, _ := app.FindCollectionByNameOrId("user_plugins")
+	// Empty config_json "" should still invoke CheckStatus with empty config map.
+	upPub := pbcore.NewRecord(ups)
+	upPub.Set("user", u.Id)
+	upPub.Set("plugin_name", "public_ci")
+	upPub.Set("is_enabled", true)
+	if err := app.Save(upPub); err != nil {
+		t.Fatal(err)
+	}
+
+	upPriv := pbcore.NewRecord(ups)
+	upPriv.Set("user", u.Id)
+	upPriv.Set("plugin_name", "private_ci")
+	upPriv.Set("is_enabled", true)
+	upPriv.Set("config_json", "{}")
+	if err := app.Save(upPriv); err != nil {
+		t.Fatal(err)
+	}
+
+	n, _, problems, err := svc.SyncUser(u.Id)
+	if err != nil {
+		t.Fatalf("SyncUser failed: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 deployment event from public_ci, got %d", n)
+	}
+	if len(pubPlugin.gotCfgs) != 1 {
+		t.Fatalf("expected public_ci CheckStatus called once, got %d", len(pubPlugin.gotCfgs))
+	}
+	if _, hasToken := pubPlugin.gotCfgs[0]["token"]; hasToken {
+		t.Fatalf("expected no token in empty config, got %+v", pubPlugin.gotCfgs[0])
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "private_ci: token required") {
+		t.Fatalf("expected private_ci error propagated in problems, got %+v", problems)
 	}
 }

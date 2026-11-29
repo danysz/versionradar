@@ -312,16 +312,20 @@ func (s *Service) pollPluginRadars(up *core.Record, radars []*core.Record) (int,
 	if !ok {
 		return 0, nil
 	}
-	if up.GetString("config_json") == "" {
-		return 0, errNoCreds
-	}
-	plain, err := s.Cipher.Decrypt(up.GetString("config_json"))
-	if err != nil {
-		return 0, err
-	}
 	cfg := map[string]any{}
-	if err := json.Unmarshal([]byte(plain), &cfg); err != nil {
-		return 0, err
+	if raw := up.GetString("config_json"); raw != "" {
+		plain, err := s.Cipher.Decrypt(raw)
+		if err != nil {
+			return 0, err
+		}
+		if plain != "" {
+			if err := json.Unmarshal([]byte(plain), &cfg); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if cfg == nil {
+		cfg = map[string]any{}
 	}
 	targets := []any{}
 	for _, r := range radars {

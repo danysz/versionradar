@@ -25,7 +25,13 @@ func (Plugin) Tier() string    { return core.TierCommunity }
 
 func (Plugin) ConfigFields() []core.Field {
 	return []core.Field{
-		{Key: "token", Label: "GitHub Token", Help: "Fine-grained PAT with Actions: Read (add Webhooks: Write for 1-click connect)", Secret: true},
+		{
+			Key:      "token",
+			Label:    "GitHub Token",
+			Help:     "Optional for public repos. Fine-grained PAT with Actions: Read for private repos (add Webhooks: Write for 1-click connect)",
+			Secret:   true,
+			Optional: true,
+		},
 	}
 }
 
@@ -209,7 +215,11 @@ func (Plugin) ConnectWebhook(ctx context.Context, cfg, target map[string]any, we
 	if err != nil {
 		return "", err
 	}
-	hdr := headers(core.Str(cfg, "token"))
+	tok := strings.TrimSpace(core.Str(cfg, "token"))
+	if tok == "" {
+		return "", errors.New("GitHub token with Webhooks: Write permission is required to auto-connect")
+	}
+	hdr := headers(tok)
 	u := fmt.Sprintf("%s/repos/%s/%s/hooks", baseURL, url.PathEscape(owner), url.PathEscape(name))
 	var created struct {
 		ID int64 `json:"id"`

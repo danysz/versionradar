@@ -33,7 +33,7 @@ echo "==> 1. Building versionradar-server (darwin/${TARGET_ARCH})..."
 mkdir -p "$(dirname "${SIDECAR_STAGE}")"
 (
   cd "${REPO_DIR}/backend"
-  GOOS=darwin GOARCH="${TARGET_ARCH}" go build -ldflags="-s -w" -o "${SIDECAR_STAGE}" ./cmd/server
+  CGO_ENABLED=0 GOOS=darwin GOARCH="${TARGET_ARCH}" go build -ldflags="-s -w" -o "${SIDECAR_STAGE}" ./cmd/server
 )
 chmod +x "${SIDECAR_STAGE}"
 
@@ -54,8 +54,15 @@ if [[ ! -x "${BUNDLED_SIDECAR}" ]]; then
   codesign --force --deep --sign - "${APP_BUNDLE}"
 fi
 
+DARWIN_BUILD_DIR="${REPO_DIR}/build/darwin"
+FINAL_APP="${DARWIN_BUILD_DIR}/VersionRadar.app"
+echo "==> 4. Placing final app bundle in ${FINAL_APP}..."
+mkdir -p "${DARWIN_BUILD_DIR}"
+rm -rf "${FINAL_APP}"
+ditto "${APP_BUNDLE}" "${FINAL_APP}"
+
 echo ""
 echo "✓ Built VersionRadar.app with bundled sidecar!"
-echo "  App:     ${APP_BUNDLE}"
-echo "  Sidecar: ${BUNDLED_SIDECAR}"
-echo "  Size:    $(du -sh "${APP_BUNDLE}" | awk '{print $1}')"
+echo "  App:     ${FINAL_APP}"
+echo "  Sidecar: ${FINAL_APP}/Contents/Resources/versionradar-server"
+echo "  Size:    $(du -sh "${FINAL_APP}" | awk '{print $1}')"
