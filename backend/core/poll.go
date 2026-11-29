@@ -152,9 +152,55 @@ func (s *Service) SyncRadarSource(radar *core.Record) error {
 	return s.App.Save(radar)
 }
 
-// SyncActiveBuilds polls only radars that currently have an in_progress deployment or whose
+const defaultSourcePollInterval = 25 * time.Second
+
+func (s *Service) sourcePollInterval() time.Duration {
+	if s.SourcePollInterval > 0 {
+		return s.SourcePollInterval
+	}
+	return defaultSourcePollInterval
+}
+
+// syncUnconnectedSources checks Git sources for radars without a connected source webhook
+// when their last check is older than the poll interval (~30s on the 10s adaptive watcher loop),
+// updating latest_commit/latest_version so any new commit triggers immediate provider polling.
+func (s *Service) syncUnconnectedSources() {
+	if s.Sources == nil || s.Strategies == nil {
+		return
+	}
+	radars, err := s.App.FindRecordsByFilter(
+		"products",
+		"source_plugin != '' && version_strategy != ''",
+		"",
+		0,
+		0,
+	)
+	if err != nil {
+		s.App.Logger().Warn("active source sync: list products", "err", err)
+		return
+	}
+	interval := s.sourcePollInterval()
+	now := types.NowDateTime()
+	for _, r := range radars {
+		if r.GetBool("source_webhook_connected") {
+			continue
+		}
+		lastChecked := r.GetDateTime("latest_checked_at")
+		if !lastChecked.IsZero() && now.Sub(lastChecked) < interval {
+			continue
+		}
+		if err := s.SyncRadarSource(r); err != nil {
+			s.App.Logger().Warn("active source sync failed", "radar", r.Id, "source", r.GetString("source_plugin"), "err", err)
+		}
+	}
+}
+
+// SyncActiveBuilds refreshes Git sources for radars without a connected source webhook (throttled
+// by SourcePollInterval) and polls radars that currently have an in_progress deployment or whose
 // latest Git commit has not yet appeared in their newest deployment.
 func (s *Service) SyncActiveBuilds() (int, error) {
+	s.syncUnconnectedSources()
+
 	activeRadars := map[string]*core.Record{}
 
 	inProgDeps, err := s.App.FindRecordsByFilter(

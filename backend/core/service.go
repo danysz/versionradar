@@ -22,14 +22,15 @@ const (
 )
 
 type Service struct {
-	App          core.App
-	Registry     *Registry
-	Sources      *SourceRegistry
-	Strategies   *StrategyRegistry
-	Notifiers    *NotifierRegistry
-	Entitlements EntitlementChecker
-	Cipher       *Cipher
-	PublicURL    string // optional override (env VR_PUBLIC_URL)
+	App                core.App
+	Registry           *Registry
+	Sources            *SourceRegistry
+	Strategies         *StrategyRegistry
+	Notifiers          *NotifierRegistry
+	Entitlements       EntitlementChecker
+	Cipher             *Cipher
+	PublicURL          string        // optional override (env VR_PUBLIC_URL)
+	SourcePollInterval time.Duration // cooldown between source checks for radars without webhooks (default 25s)
 }
 
 func (s *Service) entitlements() EntitlementChecker {

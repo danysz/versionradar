@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -391,5 +392,376 @@ func TestPollEmptyConfigSupportsPublicPluginsAndPropagatesErrors(t *testing.T) {
 	}
 	if len(problems) != 1 || !strings.Contains(problems[0], "private_ci: token required") {
 		t.Fatalf("expected private_ci error propagated in problems, got %+v", problems)
+	}
+}
+
+type mutableRepo struct {
+	sha string
+}
+
+func (r *mutableRepo) ListTags(context.Context) ([]core.GitTag, error) { return nil, nil }
+func (r *mutableRepo) BranchHead(context.Context, string) (core.GitCommit, error) {
+	return core.GitCommit{SHA: r.sha}, nil
+}
+func (r *mutableRepo) ReadFile(context.Context, string, string) ([]byte, error) { return nil, nil }
+
+type mutableSource struct {
+	core.SourceStub
+	mu        sync.Mutex
+	commits   map[string]string
+	openCalls map[string]int
+}
+
+func (*mutableSource) Name() string               { return "github" }
+func (*mutableSource) Version() string            { return "1.0.0" }
+func (*mutableSource) ConfigFields() []core.Field { return nil }
+func (*mutableSource) TargetFields() []core.Field { return nil }
+func (s *mutableSource) OpenRepo(_ context.Context, _, target map[string]any) (core.RepoClient, error) {
+	repoName := core.Str(target, "repo")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.openCalls == nil {
+		s.openCalls = map[string]int{}
+	}
+	s.openCalls[repoName]++
+	return &mutableRepo{sha: s.commits[repoName]}, nil
+}
+
+func (s *mutableSource) setCommit(repo, sha string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commits[repo] = sha
+}
+
+func (s *mutableSource) calls(repo string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openCalls[repo]
+}
+
+type queuedBuildPlugin struct {
+	core.Stub
+	mu        sync.Mutex
+	pollCalls int
+	polledIDs []string
+	nextBuild map[string]core.DeploymentEvent
+}
+
+func (*queuedBuildPlugin) Name() string    { return "cloudflare" }
+func (*queuedBuildPlugin) Version() string { return "1.0.0" }
+func (p *queuedBuildPlugin) CheckStatus(_ context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pollCalls++
+	var out []core.DeploymentEvent
+	for _, t := range core.Targets(cfg) {
+		pid := core.Str(t, "product")
+		p.polledIDs = append(p.polledIDs, pid)
+		if ev, ok := p.nextBuild[pid]; ok {
+			ev.ProductID = pid
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+
+func (p *queuedBuildPlugin) calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pollCalls
+}
+
+func TestSyncActiveBuildsChecksUnconnectedSourcesAndThrottles(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	cipher, _ := core.NewCipher(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+	src := &mutableSource{
+		commits: map[string]string{
+			"org/no-hook":   "1111111111111111111111111111111111111111",
+			"org/with-hook": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		},
+	}
+	prov := &queuedBuildPlugin{
+		nextBuild: map[string]core.DeploymentEvent{},
+	}
+	svc := &core.Service{
+		App:        app,
+		Registry:   core.NewRegistry(prov),
+		Sources:    core.NewSourceRegistry(src),
+		Strategies: core.NewStrategyRegistry(strategies.All()...),
+		Cipher:     cipher,
+	}
+	svc.Bind(app)
+
+	users, _ := app.FindCollectionByNameOrId("users")
+	u := pbcore.NewRecord(users)
+	u.SetEmail("unconnected@b.co")
+	u.SetPassword("password123")
+	if err := app.Save(u); err != nil {
+		t.Fatal(err)
+	}
+
+	ups, _ := app.FindCollectionByNameOrId("user_plugins")
+	up := pbcore.NewRecord(ups)
+	up.Set("user", u.Id)
+	up.Set("plugin_name", "cloudflare")
+	up.Set("is_enabled", true)
+	up.Set("config_json", `{"api_token":"t"}`)
+	if err := app.Save(up); err != nil {
+		t.Fatal(err)
+	}
+
+	products, _ := app.FindCollectionByNameOrId("products")
+	noHookRadar := pbcore.NewRecord(products)
+	noHookRadar.Set("user", u.Id)
+	noHookRadar.Set("name", "no-hook-site")
+	noHookRadar.Set("plugin_name", "cloudflare")
+	noHookRadar.Set("target", `{"account_id":"a","project":"no-hook-site"}`)
+	noHookRadar.Set("source_plugin", "github")
+	noHookRadar.Set("source_target", `{"repo":"org/no-hook"}`)
+	noHookRadar.Set("version_strategy", "git_branch_commit")
+	noHookRadar.Set("version_config", `{"branch":"main"}`)
+	noHookRadar.Set("source_webhook_connected", false)
+	noHookRadar.Set("latest_version", "1111111")
+	noHookRadar.Set("latest_commit", "1111111111111111111111111111111111111111")
+	if err := app.Save(noHookRadar); err != nil {
+		t.Fatal(err)
+	}
+
+	hookRadar := pbcore.NewRecord(products)
+	hookRadar.Set("user", u.Id)
+	hookRadar.Set("name", "hook-site")
+	hookRadar.Set("plugin_name", "cloudflare")
+	hookRadar.Set("target", `{"account_id":"a","project":"hook-site"}`)
+	hookRadar.Set("source_plugin", "github")
+	hookRadar.Set("source_target", `{"repo":"org/with-hook"}`)
+	hookRadar.Set("version_strategy", "git_branch_commit")
+	hookRadar.Set("version_config", `{"branch":"main"}`)
+	hookRadar.Set("source_webhook_connected", true)
+	hookRadar.Set("latest_version", "aaaaaaa")
+	hookRadar.Set("latest_commit", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err := app.Save(hookRadar); err != nil {
+		t.Fatal(err)
+	}
+
+	depsCol, _ := app.FindCollectionByNameOrId("deployments")
+	for _, item := range []struct {
+		radarID string
+		extID   string
+		sha     string
+		ver     string
+	}{
+		{noHookRadar.Id, "d-no-hook-1", "1111111111111111111111111111111111111111", "1111111"},
+		{hookRadar.Id, "d-hook-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaa"},
+	} {
+		dep := pbcore.NewRecord(depsCol)
+		dep.Set("product", item.radarID)
+		dep.Set("platform", "cloudflare")
+		dep.Set("external_id", item.extID)
+		dep.Set("status", core.StatusSuccess)
+		dep.Set("version", item.ver)
+		dep.Set("commit_sha", item.sha)
+		dep.Set("timestamp", types.NowDateTime())
+		if err := app.Save(dep); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. First SyncActiveBuilds checks unconnected source (never checked yet) and skips webhook-connected radar.
+	// Commit hasn't changed on org/no-hook, so provider plugin is not polled.
+	n, err := svc.SyncActiveBuilds()
+	if err != nil {
+		t.Fatalf("SyncActiveBuilds failed: %v", err)
+	}
+	if n != 0 || prov.calls() != 0 {
+		t.Fatalf("expected no provider poll when commit unchanged, got n=%d calls=%d", n, prov.calls())
+	}
+	if src.calls("org/no-hook") != 1 || src.calls("org/with-hook") != 0 {
+		t.Fatalf("unexpected source calls: no-hook=%d with-hook=%d", src.calls("org/no-hook"), src.calls("org/with-hook"))
+	}
+
+	// 2. Push a new commit on org/no-hook, but call SyncActiveBuilds immediately within the ~25s cooldown:
+	// source is NOT re-checked yet to avoid rate-limit hammering.
+	newSHA := "2222222222222222222222222222222222222222"
+	src.setCommit("org/no-hook", newSHA)
+	prov.mu.Lock()
+	prov.nextBuild[noHookRadar.Id] = core.DeploymentEvent{
+		ExternalID: "d-no-hook-2",
+		Platform:   "cloudflare",
+		Status:     core.StatusInProgress,
+		Version:    "2222222",
+		CommitSHA:  newSHA,
+		Stage:      "queued",
+		Progress:   10,
+	}
+	prov.mu.Unlock()
+
+	if _, err := svc.SyncActiveBuilds(); err != nil {
+		t.Fatalf("SyncActiveBuilds cooldown check failed: %v", err)
+	}
+	if src.calls("org/no-hook") != 1 {
+		t.Fatalf("expected source check throttled within cooldown, got calls=%d", src.calls("org/no-hook"))
+	}
+
+	// 3. Once cooldown elapses (~30s), SyncActiveBuilds checks the source, detects the new commit,
+	// updates latest_commit/latest_version, and immediately polls the provider plugin to capture the queued build.
+	refetched, err := app.FindRecordById("products", noHookRadar.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refetched.Set("latest_checked_at", types.NowDateTime().Add(-30*time.Second))
+	if err := app.Save(refetched); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err = svc.SyncActiveBuilds()
+	if err != nil {
+		t.Fatalf("SyncActiveBuilds after cooldown failed: %v", err)
+	}
+	if src.calls("org/no-hook") != 2 || src.calls("org/with-hook") != 0 {
+		t.Fatalf("expected source re-checked only for unconnected radar, got no-hook=%d with-hook=%d",
+			src.calls("org/no-hook"), src.calls("org/with-hook"))
+	}
+	if n != 1 || prov.calls() != 1 {
+		t.Fatalf("expected immediate provider poll capturing 1 event, got n=%d calls=%d", n, prov.calls())
+	}
+
+	updatedRadar, err := app.FindRecordById("products", noHookRadar.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedRadar.GetString("latest_commit") != newSHA || updatedRadar.GetString("latest_version") != "2222222" {
+		t.Fatalf("expected radar updated to new commit/version, got commit=%q version=%q",
+			updatedRadar.GetString("latest_commit"), updatedRadar.GetString("latest_version"))
+	}
+
+	newestDeps, err := app.FindRecordsByFilter("deployments", "product = {:p}", "-timestamp", 1, 0, map[string]any{"p": noHookRadar.Id})
+	if err != nil || len(newestDeps) != 1 {
+		t.Fatalf("expected newest deployment, got len=%d err=%v", len(newestDeps), err)
+	}
+	if newestDeps[0].GetString("external_id") != "d-no-hook-2" ||
+		newestDeps[0].GetString("status") != core.StatusInProgress ||
+		newestDeps[0].GetString("stage") != "queued" ||
+		newestDeps[0].GetString("commit_sha") != newSHA {
+		t.Fatalf("unexpected captured deployment: %+v", newestDeps[0])
+	}
+}
+
+func TestStartAdaptiveWatcherDetectsNewCommitForUnconnectedSource(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	cipher, _ := core.NewCipher(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+	src := &mutableSource{
+		commits: map[string]string{
+			"org/watch": "1111111111111111111111111111111111111111",
+		},
+	}
+	prov := &queuedBuildPlugin{
+		nextBuild: map[string]core.DeploymentEvent{},
+	}
+	svc := &core.Service{
+		App:                app,
+		Registry:           core.NewRegistry(prov),
+		Sources:            core.NewSourceRegistry(src),
+		Strategies:         core.NewStrategyRegistry(strategies.All()...),
+		Cipher:             cipher,
+		SourcePollInterval: 15 * time.Millisecond,
+	}
+	svc.Bind(app)
+
+	users, _ := app.FindCollectionByNameOrId("users")
+	u := pbcore.NewRecord(users)
+	u.SetEmail("watch@b.co")
+	u.SetPassword("password123")
+	if err := app.Save(u); err != nil {
+		t.Fatal(err)
+	}
+
+	ups, _ := app.FindCollectionByNameOrId("user_plugins")
+	up := pbcore.NewRecord(ups)
+	up.Set("user", u.Id)
+	up.Set("plugin_name", "cloudflare")
+	up.Set("is_enabled", true)
+	up.Set("config_json", `{"api_token":"t"}`)
+	if err := app.Save(up); err != nil {
+		t.Fatal(err)
+	}
+
+	products, _ := app.FindCollectionByNameOrId("products")
+	radar := pbcore.NewRecord(products)
+	radar.Set("user", u.Id)
+	radar.Set("name", "watch-site")
+	radar.Set("plugin_name", "cloudflare")
+	radar.Set("target", `{"account_id":"a","project":"watch-site"}`)
+	radar.Set("source_plugin", "github")
+	radar.Set("source_target", `{"repo":"org/watch"}`)
+	radar.Set("version_strategy", "git_branch_commit")
+	radar.Set("version_config", `{"branch":"main"}`)
+	radar.Set("latest_version", "1111111")
+	radar.Set("latest_commit", "1111111111111111111111111111111111111111")
+	radar.Set("latest_checked_at", types.NowDateTime())
+	if err := app.Save(radar); err != nil {
+		t.Fatal(err)
+	}
+
+	depsCol, _ := app.FindCollectionByNameOrId("deployments")
+	dep := pbcore.NewRecord(depsCol)
+	dep.Set("product", radar.Id)
+	dep.Set("platform", "cloudflare")
+	dep.Set("external_id", "d-watch-1")
+	dep.Set("status", core.StatusSuccess)
+	dep.Set("version", "1111111")
+	dep.Set("commit_sha", "1111111111111111111111111111111111111111")
+	dep.Set("timestamp", types.NowDateTime())
+	if err := app.Save(dep); err != nil {
+		t.Fatal(err)
+	}
+
+	newSHA := "3333333333333333333333333333333333333333"
+	src.setCommit("org/watch", newSHA)
+	prov.mu.Lock()
+	prov.nextBuild[radar.Id] = core.DeploymentEvent{
+		ExternalID: "d-watch-2",
+		Platform:   "cloudflare",
+		Status:     core.StatusInProgress,
+		Version:    "3333333",
+		CommitSHA:  newSHA,
+		Stage:      "building",
+		Progress:   25,
+	}
+	prov.mu.Unlock()
+
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		svc.StartAdaptiveWatcher(stopCh, 5*time.Millisecond)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	captured := false
+	for time.Now().Before(deadline) {
+		if _, derr := app.FindFirstRecordByFilter("deployments", "product = {:p} && external_id = 'd-watch-2'", map[string]any{"p": radar.Id}); derr == nil {
+			captured = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stopCh)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("StartAdaptiveWatcher did not stop cleanly")
+	}
+	if !captured {
+		t.Fatal("expected StartAdaptiveWatcher to detect new commit and capture queued/in_progress deployment")
 	}
 }
