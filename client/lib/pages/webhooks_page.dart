@@ -490,6 +490,12 @@ class _WebhooksPageState extends State<WebhooksPage>
                     color: AppColors.emerald,
                     icon: Icons.bolt_rounded,
                   )
+                else if (!automatable)
+                  const StatusPill(
+                    label: 'Poll active · CI push optional',
+                    color: AppColors.sky,
+                    icon: Icons.terminal_rounded,
+                  )
                 else
                   const StatusPill(
                     label: 'Not connected',

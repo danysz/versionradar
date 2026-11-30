@@ -248,44 +248,8 @@ class _RadarsPageState extends State<RadarsPage> {
     final tier = p['tier'] as String?;
     final locked = p['locked'] == true;
     final name = (p['name'] as String? ?? '').toLowerCase();
-    return tier == 'pro' ||
-        locked ||
-        name == 'gcp_cloudrun' ||
-        name == 'cloudrun' ||
-        name == 'testflight';
+    return tier == 'pro' || locked || isProPluginName(name);
   }
-
-  Widget _proBadge() => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-    decoration: BoxDecoration(
-      color: AppColors.amber.withValues(alpha: 0.16),
-      borderRadius: BorderRadius.circular(4),
-      border: Border.all(
-        color: AppColors.amber.withValues(alpha: 0.45),
-        width: 0.8,
-      ),
-    ),
-    child: const Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.workspace_premium_rounded,
-          size: 11,
-          color: AppColors.amber,
-        ),
-        SizedBox(width: 3),
-        Text(
-          'PRO',
-          style: TextStyle(
-            color: AppColors.amber,
-            fontSize: 10,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.5,
-          ),
-        ),
-      ],
-    ),
-  );
 
   Future<void> _openRadarDialog({RecordModel? existing}) async {
     try {
@@ -373,18 +337,10 @@ class _RadarsPageState extends State<RadarsPage> {
                   ModalSection(
                     title: 'Deployment Target',
                     icon: provMeta.icon,
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ProviderBadge(
-                          name: provider['name'] as String,
-                          compact: true,
-                        ),
-                        if (_isProProvider(provider)) ...[
-                          const SizedBox(width: 6),
-                          _proBadge(),
-                        ],
-                      ],
+                    trailing: ProviderBadge(
+                      name: provider['name'] as String,
+                      compact: true,
+                      isPro: _isProProvider(provider),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -413,7 +369,7 @@ class _RadarsPageState extends State<RadarsPage> {
                                     ),
                                     if (_isProProvider(p)) ...[
                                       const SizedBox(width: 8),
-                                      _proBadge(),
+                                      const ProBadge(),
                                     ],
                                   ],
                                 ),

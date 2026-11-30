@@ -113,7 +113,10 @@ func lookupDotPath(obj any, path string) string {
 }
 
 func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
-	hdr := map[string]string{"User-Agent": "VersionRadar-HTTPProbe/1.0"}
+	hdr := map[string]string{
+		"User-Agent": "VersionRadar-HTTPProbe/1.0 (+https://versionradar.app)",
+		"Accept":     "text/html,application/json,*/*",
+	}
 	if auth := strings.TrimSpace(core.Str(cfg, "auth_header")); auth != "" {
 		hdr["Authorization"] = auth
 	}

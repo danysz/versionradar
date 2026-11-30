@@ -46,13 +46,11 @@ echo "==> 2. Building Flutter macOS app (release)..."
 APP_BUNDLE="${REPO_DIR}/client/build/macos/Build/Products/Release/VersionRadar.app"
 BUNDLED_SIDECAR="${APP_BUNDLE}/Contents/Resources/versionradar-server"
 
-if [[ ! -x "${BUNDLED_SIDECAR}" ]]; then
-  echo "==> 3. Copying sidecar into ${APP_BUNDLE}/Contents/Resources/..."
-  mkdir -p "${APP_BUNDLE}/Contents/Resources"
-  cp -f "${SIDECAR_STAGE}" "${BUNDLED_SIDECAR}"
-  chmod +x "${BUNDLED_SIDECAR}"
-  codesign --force --deep --sign - "${APP_BUNDLE}"
-fi
+echo "==> 3. Copying sidecar into ${APP_BUNDLE}/Contents/Resources/..."
+mkdir -p "${APP_BUNDLE}/Contents/Resources"
+cp -f "${SIDECAR_STAGE}" "${BUNDLED_SIDECAR}"
+chmod +x "${BUNDLED_SIDECAR}"
+codesign --force --deep --sign - "${APP_BUNDLE}"
 
 DARWIN_BUILD_DIR="${REPO_DIR}/build/darwin"
 FINAL_APP="${DARWIN_BUILD_DIR}/VersionRadar.app"

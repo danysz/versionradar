@@ -177,6 +177,9 @@ void main() {
               children: [
                 ProviderBadge(name: 'gcp_cloudrun'),
                 ProviderBadge(name: 'testflight', compact: true),
+                ProviderBadge(name: 'slack'),
+                ProviderBadge(name: 'discord'),
+                ProviderBadge(name: 'telegram'),
                 ProviderBadge(name: 'cloudflare', isPro: true),
                 ProviderBadge(name: 'vercel'),
               ],
@@ -187,9 +190,12 @@ void main() {
 
       expect(find.text('Cloud Run'), findsOneWidget);
       expect(find.text('TestFlight'), findsOneWidget);
+      expect(find.text('Slack'), findsOneWidget);
+      expect(find.text('Discord'), findsOneWidget);
+      expect(find.text('Telegram'), findsOneWidget);
       expect(find.text('Cloudflare'), findsOneWidget);
       expect(find.text('Vercel'), findsOneWidget);
-      expect(find.text('PRO'), findsNWidgets(3));
+      expect(find.text('PRO'), findsNWidgets(6));
     });
   });
 }

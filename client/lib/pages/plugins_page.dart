@@ -210,6 +210,8 @@ class _PluginsPageState extends State<PluginsPage> {
     final supportsWebhook = p['webhook_supported'] == true;
     final isNotifier = p['kind'] == 'notifier';
     final locked = p['locked'] == true;
+    final isPro =
+        (p['tier'] as String?) == 'pro' || locked || isProPluginName(name);
 
     return Card(
       child: InkWell(
@@ -250,6 +252,10 @@ class _PluginsPageState extends State<PluginsPage> {
                             color: AppColors.textPrimary,
                           ),
                         ),
+                        if (isPro) ...[
+                          const SizedBox(width: 8),
+                          const ProBadge(),
+                        ],
                         const SizedBox(width: 8),
                         Text(
                           'v${p['version']}',

@@ -374,6 +374,10 @@ func (s *Service) handleWebhook(e *core.RequestEvent) error {
 	if err := s.Dispatch(product.Id, ev); err != nil {
 		return err
 	}
+	if !product.GetBool("webhook_connected") {
+		product.Set("webhook_connected", true)
+		_ = s.App.Save(product)
+	}
 	return e.JSON(http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 

@@ -3,6 +3,55 @@ import 'package:flutter/services.dart';
 
 import '../theme.dart';
 
+bool isProPluginName(String name) {
+  final n = name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  return n == 'gcpcloudrun' ||
+      n == 'cloudrun' ||
+      n == 'testflight' ||
+      n == 'slack' ||
+      n == 'discord' ||
+      n == 'telegram';
+}
+
+class ProBadge extends StatelessWidget {
+  const ProBadge({super.key, this.fontSize = 10, this.iconSize = 11});
+  final double fontSize;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+    decoration: BoxDecoration(
+      color: AppColors.amber.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(4),
+      border: Border.all(
+        color: AppColors.amber.withValues(alpha: 0.45),
+        width: 0.8,
+      ),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.workspace_premium_rounded,
+          size: iconSize,
+          color: AppColors.amber,
+        ),
+        const SizedBox(width: 3),
+        Text(
+          'PRO',
+          style: TextStyle(
+            color: AppColors.amber,
+            fontSize: fontSize,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.5,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Animated pulsing dot for live/in-progress deployments.
 class PulsingDot extends StatefulWidget {
   const PulsingDot({super.key, required this.color, this.size = 10});
@@ -104,9 +153,7 @@ class ProviderBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = providerMeta(name);
-    final normalized = name.toLowerCase();
-    final showPro =
-        isPro || normalized == 'gcp_cloudrun' || normalized == 'testflight';
+    final showPro = isPro || isProPluginName(name);
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 8 : 10,
