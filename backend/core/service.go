@@ -440,6 +440,7 @@ func (s *Service) Dispatch(productID string, ev *DeploymentEvent) error {
 		r.Set("timestamp", types.NowDateTime())
 	} else {
 		prevStatus = r.GetString("status")
+		r.Set("timestamp", types.NowDateTime())
 	}
 	if !ev.Timestamp.IsZero() {
 		dt, _ := types.ParseDateTime(ev.Timestamp)

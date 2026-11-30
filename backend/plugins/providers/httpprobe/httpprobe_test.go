@@ -41,8 +41,19 @@ func TestCheckStatusJSONAndWebhook(t *testing.T) {
 			"commit_path": "build.sha",
 		}},
 	})
-	if err != nil || len(evs) != 1 || evs[0].Version != "2.4.1" || evs[0].CommitSHA != "abcdef123456" || evs[0].Status != core.StatusSuccess {
+	if err != nil || len(evs) != 1 || evs[0].Version != "2.4.1" || evs[0].CommitSHA != "abcdef123456" || evs[0].Status != core.StatusSuccess || evs[0].ExternalID != "probe:https://api.example.com/version" || evs[0].Timestamp.IsZero() {
 		t.Fatalf("unexpected events: %+v err=%v", evs, err)
+	}
+
+	// Verify failure uses the same ExternalID as success so transient errors resolve cleanly.
+	failEvs, err := p.CheckStatus(context.Background(), map[string]any{
+		"targets": []any{map[string]any{
+			"product": "r1",
+			"url":     "https://api.example.com/version",
+		}},
+	})
+	if err != nil || len(failEvs) != 1 || failEvs[0].Status != core.StatusFailed || failEvs[0].ExternalID != "probe:https://api.example.com/version" || failEvs[0].Timestamp.IsZero() {
+		t.Fatalf("unexpected failure events: %+v err=%v", failEvs, err)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/", nil)

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/danysz/versionradar/backend/core"
 )
@@ -126,12 +127,13 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 		if err != nil {
 			out = append(out, core.DeploymentEvent{
 				ProductID:  core.Str(t, "product"),
-				ExternalID: "probe:" + endpoint + ":err",
+				ExternalID: "probe:" + endpoint,
 				Platform:   "http_probe",
 				Status:     core.StatusFailed,
 				Stage:      "unreachable",
 				Progress:   100,
 				Message:    err.Error(),
+				Timestamp:  time.Now().UTC(),
 			})
 			continue
 		}
@@ -190,7 +192,7 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 		}
 		out = append(out, core.DeploymentEvent{
 			ProductID:  core.Str(t, "product"),
-			ExternalID: "probe:" + ver + ":" + commit,
+			ExternalID: "probe:" + endpoint,
 			Platform:   "http_probe",
 			Status:     core.StatusSuccess,
 			Version:    ver,
@@ -198,6 +200,7 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			Stage:      "live",
 			Progress:   100,
 			Message:    "HTTP 200 OK",
+			Timestamp:  time.Now().UTC(),
 		})
 	}
 	return out, nil

@@ -794,3 +794,70 @@ func TestStartAdaptiveWatcherDetectsNewCommitForUnconnectedSource(t *testing.T) 
 		t.Fatal("expected StartAdaptiveWatcher to detect new commit and capture queued/in_progress deployment")
 	}
 }
+
+func TestDispatchUpdatesTimestampOnExistingDeployment(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	svc := &core.Service{
+		App:      app,
+		Registry: core.NewRegistry(&fakePlugin{}),
+	}
+	svc.Bind(app)
+
+	users, _ := app.FindCollectionByNameOrId("users")
+	u := pbcore.NewRecord(users)
+	u.SetEmail("dispatch@b.co")
+	u.SetPassword("password123")
+	if err := app.Save(u); err != nil {
+		t.Fatal(err)
+	}
+
+	products, _ := app.FindCollectionByNameOrId("products")
+	prod := pbcore.NewRecord(products)
+	prod.Set("user", u.Id)
+	prod.Set("name", "probe-site")
+	prod.Set("plugin_name", "cloudflare")
+	if err := app.Save(prod); err != nil {
+		t.Fatal(err)
+	}
+
+	oldTS := time.Now().UTC().Add(-1 * time.Hour).Truncate(time.Second)
+	if err := svc.Dispatch(prod.Id, &core.DeploymentEvent{
+		ExternalID: "probe:https://example.com/health",
+		Platform:   "http_probe",
+		Status:     core.StatusFailed,
+		Stage:      "unreachable",
+		Message:    "timeout",
+		Timestamp:  oldTS,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update with zero Timestamp: should refresh timestamp to Now instead of keeping oldTS.
+	if err := svc.Dispatch(prod.Id, &core.DeploymentEvent{
+		ExternalID: "probe:https://example.com/health",
+		Platform:   "http_probe",
+		Status:     core.StatusSuccess,
+		Version:    "1.2.3",
+		Stage:      "live",
+		Message:    "HTTP 200 OK",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deps, err := app.FindRecordsByFilter("deployments", "product = {:p}", "-timestamp", 10, 0, map[string]any{"p": prod.Id})
+	if err != nil || len(deps) != 1 {
+		t.Fatalf("expected 1 deployment record, got len=%d err=%v", len(deps), err)
+	}
+	if deps[0].GetString("status") != core.StatusSuccess {
+		t.Fatalf("expected status %q, got %q", core.StatusSuccess, deps[0].GetString("status"))
+	}
+	updatedTS := deps[0].GetDateTime("timestamp").Time()
+	if !updatedTS.After(oldTS) {
+		t.Fatalf("expected updated timestamp (%v) to be after old timestamp (%v)", updatedTS, oldTS)
+	}
+}
