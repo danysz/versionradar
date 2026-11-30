@@ -1,8 +1,10 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:versionradar/format.dart';
 import 'package:versionradar/status.dart';
 import 'package:versionradar/widgets/field_form.dart';
+import 'package:versionradar/widgets/ui_kit.dart';
 
 void main() {
   group('versionsMatch', () {
@@ -161,6 +163,33 @@ void main() {
       final (vals, err) = form.values();
       expect(err, isNull);
       expect(vals, {'branch': 'main'});
+    });
+  });
+
+  group('ProviderBadge', () {
+    testWidgets('shows PRO chip for pro providers and isPro flag', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ProviderBadge(name: 'gcp_cloudrun'),
+                ProviderBadge(name: 'testflight', compact: true),
+                ProviderBadge(name: 'cloudflare', isPro: true),
+                ProviderBadge(name: 'vercel'),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Cloud Run'), findsOneWidget);
+      expect(find.text('TestFlight'), findsOneWidget);
+      expect(find.text('Cloudflare'), findsOneWidget);
+      expect(find.text('Vercel'), findsOneWidget);
+      expect(find.text('PRO'), findsNWidgets(3));
     });
   });
 }

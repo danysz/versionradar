@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -329,6 +330,165 @@ func TestDefaultServeHTTPResolution(t *testing.T) {
 		}
 		if !slices.Contains(os.Args, "--http=127.0.0.1:18899") {
 			t.Fatalf("expected os.Args to contain --http=127.0.0.1:18899, got %v", os.Args)
+		}
+	})
+}
+
+type overrideCloudRunProvider struct{ core.Stub }
+
+func (overrideCloudRunProvider) Name() string    { return "gcp_cloudrun" }
+func (overrideCloudRunProvider) Version() string { return "2.0.0" }
+func (overrideCloudRunProvider) Tier() string    { return core.TierPro }
+
+type overrideSlackNotifier struct{}
+
+func (overrideSlackNotifier) Name() string               { return "slack" }
+func (overrideSlackNotifier) Version() string            { return "2.0.0" }
+func (overrideSlackNotifier) Tier() string               { return core.TierPro }
+func (overrideSlackNotifier) ConfigFields() []core.Field { return nil }
+func (overrideSlackNotifier) Notify(context.Context, map[string]any, core.Notification) error {
+	return nil
+}
+
+type testProEntitlements struct{}
+
+func (testProEntitlements) Edition() string                                { return core.TierPro }
+func (testProEntitlements) CanUsePlugin(*pbcore.Record, string, string) bool { return true }
+func (testProEntitlements) CanAutoConnectWebhook(*pbcore.Record) bool        { return true }
+func (testProEntitlements) MaxRadars(*pbcore.Record) int                     { return 0 }
+
+func TestProStubsAdvertisedAndOverridable(t *testing.T) {
+	setupServer := func(t *testing.T, opts server.Options) (*core.Service, http.Handler) {
+		t.Helper()
+		t.Setenv("VR_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+		origArgs := os.Args
+		os.Args = []string{"versionradar", "--dir=" + t.TempDir()}
+		t.Cleanup(func() { os.Args = origArgs })
+
+		app, svc, err := server.New(opts)
+		if err != nil {
+			t.Fatalf("server.New failed: %v", err)
+		}
+		if err := app.Bootstrap(); err != nil {
+			t.Fatalf("app.Bootstrap failed: %v", err)
+		}
+		t.Cleanup(func() { _ = app.ResetBootstrapState() })
+
+		pbRouter, err := apis.NewRouter(app)
+		if err != nil {
+			t.Fatalf("failed to create router: %v", err)
+		}
+		var handler http.Handler
+		if err := app.OnServe().Trigger(&pbcore.ServeEvent{App: app, Router: pbRouter}, func(e *pbcore.ServeEvent) error {
+			var buildErr error
+			handler, buildErr = e.Router.BuildMux()
+			return buildErr
+		}); err != nil {
+			t.Fatalf("OnServe failed: %v", err)
+		}
+		return svc, handler
+	}
+
+	type pluginJSON struct {
+		Name         string       `json:"name"`
+		Kind         string       `json:"kind"`
+		Tier         string       `json:"tier"`
+		Locked       bool         `json:"locked"`
+		Version      string       `json:"version"`
+		TargetFields []core.Field `json:"target_fields"`
+	}
+	type pluginsResp struct {
+		Edition   string       `json:"edition"`
+		Plugins   []pluginJSON `json:"plugins"`
+		Notifiers []pluginJSON `json:"notifiers"`
+	}
+
+	t.Run("Community advertises Pro provider and notifier stubs as locked", func(t *testing.T) {
+		_, handler := setupServer(t, server.Options{})
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/plugins", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var resp pluginsResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode failed: %v", err)
+		}
+
+		byProvider := map[string]pluginJSON{}
+		for _, p := range resp.Plugins {
+			byProvider[p.Name] = p
+		}
+		cr, ok := byProvider["gcp_cloudrun"]
+		if !ok || cr.Tier != core.TierPro || !cr.Locked || cr.Version != "1.0.0" {
+			t.Fatalf("unexpected gcp_cloudrun stub: %+v", cr)
+		}
+		if len(cr.TargetFields) != 3 ||
+			cr.TargetFields[0].Key != "project" ||
+			cr.TargetFields[1].Key != "service" ||
+			cr.TargetFields[2].Key != "region" || cr.TargetFields[2].Default != "us-central1" {
+			t.Fatalf("unexpected gcp_cloudrun target fields: %+v", cr.TargetFields)
+		}
+
+		tf, ok := byProvider["testflight"]
+		if !ok || tf.Tier != core.TierPro || !tf.Locked || tf.Version != "1.0.0" {
+			t.Fatalf("unexpected testflight stub: %+v", tf)
+		}
+		if len(tf.TargetFields) != 1 || tf.TargetFields[0].Key != "app_id" {
+			t.Fatalf("unexpected testflight target fields: %+v", tf.TargetFields)
+		}
+
+		byNotifier := map[string]pluginJSON{}
+		for _, n := range resp.Notifiers {
+			byNotifier[n.Name] = n
+		}
+		for _, name := range []string{"slack", "discord", "telegram"} {
+			n, ok := byNotifier[name]
+			if !ok || n.Tier != core.TierPro || !n.Locked || n.Version != "1.0.0" {
+				t.Fatalf("unexpected %s notifier stub: %+v", name, n)
+			}
+		}
+	})
+
+	t.Run("ExtraProviders and ExtraNotifiers override Pro stubs", func(t *testing.T) {
+		svc, handler := setupServer(t, server.Options{
+			ExtraProviders: []core.ProviderPlugin{overrideCloudRunProvider{}},
+			ExtraNotifiers: []core.NotifierPlugin{overrideSlackNotifier{}},
+			Entitlements:   testProEntitlements{},
+		})
+
+		if p, ok := svc.Registry.Get("gcp_cloudrun"); !ok || p.Version() != "2.0.0" {
+			t.Fatalf("expected ExtraProviders to override gcp_cloudrun, got ok=%v ver=%q", ok, p.Version())
+		}
+		if n, ok := svc.Notifiers.Get("slack"); !ok || n.Version() != "2.0.0" {
+			t.Fatalf("expected ExtraNotifiers to override slack, got ok=%v ver=%q", ok, n.Version())
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/plugins", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp pluginsResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode failed: %v", err)
+		}
+		for _, p := range resp.Plugins {
+			if p.Name == "gcp_cloudrun" {
+				if p.Version != "2.0.0" || p.Locked {
+					t.Fatalf("expected unlocked overridden gcp_cloudrun v2.0.0, got %+v", p)
+				}
+			}
+		}
+		for _, n := range resp.Notifiers {
+			if n.Name == "slack" {
+				if n.Version != "2.0.0" || n.Locked {
+					t.Fatalf("expected unlocked overridden slack v2.0.0, got %+v", n)
+				}
+			}
 		}
 	})
 }

@@ -91,13 +91,22 @@ class StatusPill extends StatelessWidget {
 }
 
 class ProviderBadge extends StatelessWidget {
-  const ProviderBadge({super.key, required this.name, this.compact = false});
+  const ProviderBadge({
+    super.key,
+    required this.name,
+    this.compact = false,
+    this.isPro = false,
+  });
   final String name;
   final bool compact;
+  final bool isPro;
 
   @override
   Widget build(BuildContext context) {
     final m = providerMeta(name);
+    final normalized = name.toLowerCase();
+    final showPro =
+        isPro || normalized == 'gcp_cloudrun' || normalized == 'testflight';
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 8 : 10,
@@ -121,6 +130,29 @@ class ProviderBadge extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
+          if (showPro) ...[
+            const SizedBox(width: 5),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                color: AppColors.amber.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: AppColors.amber.withValues(alpha: 0.45),
+                  width: 0.7,
+                ),
+              ),
+              child: const Text(
+                'PRO',
+                style: TextStyle(
+                  color: AppColors.amber,
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.4,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

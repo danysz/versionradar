@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	pbcore "github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
+	"github.com/pocketbase/pocketbase/tools/router"
 
 	"github.com/danysz/versionradar/backend/core"
 	_ "github.com/danysz/versionradar/backend/pb_migrations"
@@ -325,4 +327,115 @@ func TestAutoSeedDefaultVersionRadar(t *testing.T) {
 		t.Fatalf("failed to save regular user: %v", err)
 	}
 	assertSeeded(t, regular.Id)
+}
+
+type stubProProvider struct{ core.Stub }
+
+func (stubProProvider) Name() string    { return "gcp_cloudrun" }
+func (stubProProvider) Version() string { return "1.0.0" }
+func (stubProProvider) Tier() string    { return core.TierPro }
+
+type allowAllEntitlements struct{}
+
+func (allowAllEntitlements) Edition() string                                { return core.TierPro }
+func (allowAllEntitlements) CanUsePlugin(*pbcore.Record, string, string) bool { return true }
+func (allowAllEntitlements) CanAutoConnectWebhook(*pbcore.Record) bool        { return true }
+func (allowAllEntitlements) MaxRadars(*pbcore.Record) int                     { return 0 }
+
+func TestValidateRadarProEntitlement(t *testing.T) {
+	newService := func(t *testing.T, ent core.EntitlementChecker) (*tests.TestApp, *pbcore.Record) {
+		t.Helper()
+		app, err := tests.NewTestApp(t.TempDir())
+		if err != nil {
+			t.Fatalf("failed to create test app: %v", err)
+		}
+		t.Cleanup(app.Cleanup)
+
+		cipher, err := core.NewCipher(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+		if err != nil {
+			t.Fatalf("failed to create cipher: %v", err)
+		}
+
+		svc := &core.Service{
+			App:          app,
+			Cipher:       cipher,
+			Registry:     core.NewRegistry(stubHTTPProbe{}, stubProProvider{}),
+			Sources:      core.NewSourceRegistry(),
+			Strategies:   core.NewStrategyRegistry(),
+			Notifiers:    core.NewNotifierRegistry(),
+			Entitlements: ent,
+		}
+		svc.Bind(app)
+
+		usersCol, err := app.FindCollectionByNameOrId("users")
+		if err != nil {
+			t.Fatalf("failed to find users collection: %v", err)
+		}
+		u := pbcore.NewRecord(usersCol)
+		u.SetEmail("radar-entitlement@versionradar.local")
+		u.SetPassword("password123456")
+		if err := app.Save(u); err != nil {
+			t.Fatalf("failed to save user: %v", err)
+		}
+		return app, u
+	}
+
+	t.Run("Community blocks creating or updating radar with Pro provider", func(t *testing.T) {
+		app, user := newService(t, nil)
+		prodCol, err := app.FindCollectionByNameOrId("products")
+		if err != nil {
+			t.Fatalf("failed to find products collection: %v", err)
+		}
+
+		proRadar := pbcore.NewRecord(prodCol)
+		proRadar.Set("user", user.Id)
+		proRadar.Set("name", "Cloud Run App")
+		proRadar.Set("plugin_name", "gcp_cloudrun")
+		err = app.Save(proRadar)
+		if err == nil {
+			t.Fatal("expected error saving radar with Pro provider in Community mode")
+		}
+		var apiErr *router.ApiError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 ApiError, got %v", err)
+		}
+
+		commRadar := pbcore.NewRecord(prodCol)
+		commRadar.Set("user", user.Id)
+		commRadar.Set("name", "HTTP Probe App")
+		commRadar.Set("plugin_name", "http_probe")
+		if err := app.Save(commRadar); err != nil {
+			t.Fatalf("expected community provider radar to save, got %v", err)
+		}
+
+		commRadar.Set("plugin_name", "gcp_cloudrun")
+		err = app.Save(commRadar)
+		if err == nil {
+			t.Fatal("expected error updating radar to Pro provider in Community mode")
+		}
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 ApiError on update, got %v", err)
+		}
+	})
+
+	t.Run("Entitled user can create and update radar with Pro provider", func(t *testing.T) {
+		app, user := newService(t, allowAllEntitlements{})
+		prodCol, err := app.FindCollectionByNameOrId("products")
+		if err != nil {
+			t.Fatalf("failed to find products collection: %v", err)
+		}
+
+		proRadar := pbcore.NewRecord(prodCol)
+		proRadar.Set("user", user.Id)
+		proRadar.Set("name", "Cloud Run App")
+		proRadar.Set("plugin_name", "gcp_cloudrun")
+		if err := app.Save(proRadar); err != nil {
+			t.Fatalf("expected entitled user to save Pro provider radar, got %v", err)
+		}
+
+		proRadar.Set("name", "Cloud Run App Updated")
+		if err := app.Save(proRadar); err != nil {
+			t.Fatalf("expected entitled user to update Pro provider radar, got %v", err)
+		}
+	})
 }

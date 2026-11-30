@@ -85,6 +85,64 @@ func CommunitySources() []core.SourcePlugin {
 	}
 }
 
+type proProviderStub struct {
+	core.Stub
+	name         string
+	version      string
+	targetFields []core.Field
+}
+
+func (s proProviderStub) Name() string               { return s.name }
+func (s proProviderStub) Version() string            { return s.version }
+func (s proProviderStub) Tier() string               { return core.TierPro }
+func (s proProviderStub) TargetFields() []core.Field { return s.targetFields }
+
+type proNotifierStub struct {
+	name    string
+	version string
+}
+
+func (s proNotifierStub) Name() string               { return s.name }
+func (s proNotifierStub) Version() string            { return s.version }
+func (s proNotifierStub) Tier() string               { return core.TierPro }
+func (s proNotifierStub) ConfigFields() []core.Field { return nil }
+func (s proNotifierStub) Notify(context.Context, map[string]any, core.Notification) error {
+	return core.ErrNotImplemented
+}
+
+// ProStubProviders returns metadata-only Pro provider stubs so Community Edition advertises
+// Pro providers as locked capabilities in GET /api/v1/plugins.
+func ProStubProviders() []core.ProviderPlugin {
+	return []core.ProviderPlugin{
+		proProviderStub{
+			name:    "gcp_cloudrun",
+			version: "1.0.0",
+			targetFields: []core.Field{
+				{Key: "project", Label: "Google Cloud Project ID", Help: "GCP Project ID hosting the Cloud Run service"},
+				{Key: "service", Label: "Cloud Run Service Name", Help: "Service name (e.g. my-service)"},
+				{Key: "region", Label: "Region", Help: "e.g. us-central1, europe-west1", Default: "us-central1"},
+			},
+		},
+		proProviderStub{
+			name:    "testflight",
+			version: "1.0.0",
+			targetFields: []core.Field{
+				{Key: "app_id", Label: "Apple App ID", Help: "Numeric App Store Connect Apple ID (Adam ID)"},
+			},
+		},
+	}
+}
+
+// ProStubNotifiers returns metadata-only Pro notifier stubs so Community Edition advertises
+// Pro notifiers as locked capabilities in GET /api/v1/plugins.
+func ProStubNotifiers() []core.NotifierPlugin {
+	return []core.NotifierPlugin{
+		proNotifierStub{name: "slack", version: "1.0.0"},
+		proNotifierStub{name: "discord", version: "1.0.0"},
+		proNotifierStub{name: "telegram", version: "1.0.0"},
+	}
+}
+
 // DefaultHTTPAddr is the default TCP listen address when serving locally.
 const DefaultHTTPAddr = "127.0.0.1:18899"
 
@@ -217,10 +275,11 @@ func New(opts Options) (*pocketbase.PocketBase, *core.Service, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	providers := append(CommunityProviders(), opts.ExtraProviders...)
+	providers := append(CommunityProviders(), ProStubProviders()...)
+	providers = append(providers, opts.ExtraProviders...)
 	sources := append(CommunitySources(), opts.ExtraSources...)
 	strats := append(strategies.All(), opts.ExtraStrategies...)
-	notifiers := opts.ExtraNotifiers
+	notifiers := append(ProStubNotifiers(), opts.ExtraNotifiers...)
 
 	publicURL := opts.PublicURL
 	if publicURL == "" {

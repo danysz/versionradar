@@ -107,8 +107,16 @@ func (s *Service) Bind(app core.App) {
 	// and optionally checks the latest expected version from a Git source + VersionStrategy plugin.
 	validateRadar := func(e *core.RecordEvent) error {
 		if n := e.Record.GetString("plugin_name"); n != "" {
-			if _, ok := s.Registry.Get(n); !ok {
+			p, ok := s.Registry.Get(n)
+			if !ok {
 				return apis.NewBadRequestError("unknown plugin", nil)
+			}
+			var user *core.Record
+			if uid := e.Record.GetString("user"); uid != "" {
+				user, _ = s.App.FindRecordById("users", uid)
+			}
+			if !s.entitlements().CanUsePlugin(user, n, PluginTier(p)) {
+				return apis.NewForbiddenError("This provider requires VersionRadar Pro", nil)
 			}
 		}
 		if t := e.Record.GetString("target"); t != "" {

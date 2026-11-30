@@ -244,6 +244,49 @@ class _RadarsPageState extends State<RadarsPage> {
     return {};
   }
 
+  bool _isProProvider(Map<String, dynamic> p) {
+    final tier = p['tier'] as String?;
+    final locked = p['locked'] == true;
+    final name = (p['name'] as String? ?? '').toLowerCase();
+    return tier == 'pro' ||
+        locked ||
+        name == 'gcp_cloudrun' ||
+        name == 'cloudrun' ||
+        name == 'testflight';
+  }
+
+  Widget _proBadge() => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+    decoration: BoxDecoration(
+      color: AppColors.amber.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(4),
+      border: Border.all(
+        color: AppColors.amber.withValues(alpha: 0.45),
+        width: 0.8,
+      ),
+    ),
+    child: const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.workspace_premium_rounded,
+          size: 11,
+          color: AppColors.amber,
+        ),
+        SizedBox(width: 3),
+        Text(
+          'PRO',
+          style: TextStyle(
+            color: AppColors.amber,
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.5,
+          ),
+        ),
+      ],
+    ),
+  );
+
   Future<void> _openRadarDialog({RecordModel? existing}) async {
     try {
       final catalog = await fetchPluginsCatalog();
@@ -330,9 +373,18 @@ class _RadarsPageState extends State<RadarsPage> {
                   ModalSection(
                     title: 'Deployment Target',
                     icon: provMeta.icon,
-                    trailing: ProviderBadge(
-                      name: provider['name'] as String,
-                      compact: true,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ProviderBadge(
+                          name: provider['name'] as String,
+                          compact: true,
+                        ),
+                        if (_isProProvider(provider)) ...[
+                          const SizedBox(width: 6),
+                          _proBadge(),
+                        ],
+                      ],
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -359,6 +411,10 @@ class _RadarsPageState extends State<RadarsPage> {
                                     Text(
                                       providerMeta(p['name'] as String).label,
                                     ),
+                                    if (_isProProvider(p)) ...[
+                                      const SizedBox(width: 8),
+                                      _proBadge(),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -370,8 +426,18 @@ class _RadarsPageState extends State<RadarsPage> {
                             targetForm = FieldForm(
                               provider['target_fields'] as List?,
                             );
+                            error = null;
                           }),
                         ),
+                        if (provider['locked'] == true) ...[
+                          const SizedBox(height: 12),
+                          ModalBanner(
+                            message:
+                                '${provMeta.label} requires VersionRadar Pro',
+                            color: AppColors.amber,
+                            icon: Icons.workspace_premium_rounded,
+                          ),
+                        ],
                         ...targetForm.inputs(),
                       ],
                     ),
@@ -490,6 +556,13 @@ class _RadarsPageState extends State<RadarsPage> {
                     size: 18,
                   ),
                   onPressed: () {
+                    if (provider['locked'] == true) {
+                      set(
+                        () => error =
+                            '${provMeta.label} requires VersionRadar Pro',
+                      );
+                      return;
+                    }
                     if (nameCtrl.text.trim().isEmpty) {
                       set(() => error = 'Radar Name is required');
                       return;
