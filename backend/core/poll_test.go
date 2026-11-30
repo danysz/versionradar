@@ -270,6 +270,35 @@ func TestSyncActiveBuilds(t *testing.T) {
 		t.Fatalf("expected commit-mismatched radar polled, got n=%d got=%v err=%v", n, fp.got, err)
 	}
 
+	// If a successful deployment for latest_commit already exists even when a newer deployment
+	// has a different commit (e.g. a delayed release workflow for an older tag), SyncActiveBuilds
+	// should consider it up to date and skip polling.
+	matchedDep := pbcore.NewRecord(depsCol)
+	matchedDep.Set("product", idleRadar.Id)
+	matchedDep.Set("platform", "cloudflare")
+	matchedDep.Set("external_id", "d-idle-matched")
+	matchedDep.Set("status", core.StatusSuccess)
+	matchedDep.Set("commit_sha", "2222222222222222222222222222222222222222")
+	matchedDep.Set("timestamp", types.NowDateTime().Add(-time.Minute))
+	if err := app.Save(matchedDep); err != nil {
+		t.Fatal(err)
+	}
+	newerOtherDep := pbcore.NewRecord(depsCol)
+	newerOtherDep.Set("product", idleRadar.Id)
+	newerOtherDep.Set("platform", "cloudflare")
+	newerOtherDep.Set("external_id", "d-idle-older-tag")
+	newerOtherDep.Set("status", core.StatusSuccess)
+	newerOtherDep.Set("commit_sha", "3333333333333333333333333333333333333333")
+	newerOtherDep.Set("timestamp", types.NowDateTime().Add(time.Minute))
+	if err := app.Save(newerOtherDep); err != nil {
+		t.Fatal(err)
+	}
+	fp.got = nil
+	n, err = svc.SyncActiveBuilds()
+	if err != nil || n != 0 || fp.got != nil {
+		t.Fatalf("expected radar with existing matching success deployment to be skipped, got n=%d got=%v err=%v", n, fp.got, err)
+	}
+
 	// StartAdaptiveWatcher stops cleanly when stopCh is closed.
 	stopCh := make(chan struct{})
 	done := make(chan struct{})

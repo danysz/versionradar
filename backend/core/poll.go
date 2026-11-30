@@ -262,6 +262,9 @@ func (s *Service) SyncActiveBuilds() (int, error) {
 		if depCommit == "" && VersionsMatch(dep.GetString("version"), "", r.GetString("latest_version"), latestCommit) {
 			continue
 		}
+		if s.hasMatchingSuccessDeployment(r, latestCommit) {
+			continue
+		}
 		activeRadars[r.Id] = r
 	}
 
@@ -312,6 +315,38 @@ func (s *Service) SyncActiveBuilds() (int, error) {
 		}
 	}
 	return total, firstErr
+}
+
+func (s *Service) hasMatchingSuccessDeployment(r *core.Record, latestCommit string) bool {
+	if _, err := s.App.FindFirstRecordByFilter(
+		"deployments",
+		"product = {:p} && commit_sha = {:c} && status = {:s}",
+		dbx.Params{"p": r.Id, "c": latestCommit, "s": StatusSuccess},
+	); err == nil {
+		return true
+	}
+	succDeps, err := s.App.FindRecordsByFilter(
+		"deployments",
+		"product = {:p} && status = {:s}",
+		"-timestamp",
+		20,
+		0,
+		dbx.Params{"p": r.Id, "s": StatusSuccess},
+	)
+	if err != nil {
+		return false
+	}
+	latestVer := r.GetString("latest_version")
+	for _, d := range succDeps {
+		dc := d.GetString("commit_sha")
+		if commitMatches(dc, latestCommit) {
+			return true
+		}
+		if dc == "" && VersionsMatch(d.GetString("version"), "", latestVer, latestCommit) {
+			return true
+		}
+	}
+	return false
 }
 
 func commitMatches(depCommit, latestCommit string) bool {

@@ -80,24 +80,79 @@ bool versionsMatch(
   return db.isNotEmpty && db.toLowerCase() == lb.toLowerCase();
 }
 
-RadarHealth evaluateRadarHealth(RecordModel radar, RecordModel? latestDep) {
-  if (latestDep == null) return RadarHealth.idle;
-  final depStatus = latestDep.getStringValue('status');
-  if (depStatus == 'in_progress') return RadarHealth.inProgress;
-  if (depStatus == 'failed') return RadarHealth.failed;
+bool _deploymentMatchesRadar(RecordModel radar, RecordModel dep) {
+  final latestVer = radar.getStringValue('latest_version');
+  final latestCommit = radar.getStringValue('latest_commit');
+  if (latestVer.isEmpty && latestCommit.isEmpty) return false;
+  return versionsMatch(
+    dep.getStringValue('version'),
+    dep.getStringValue('commit_sha'),
+    latestVer,
+    latestCommit,
+  );
+}
+
+/// Returns the first successful deployment in [deployments] matching [radar]'s
+/// `latest_version` or `latest_commit`, or null if none matches.
+RecordModel? findMatchingSuccessDeployment(
+  RecordModel radar,
+  List<RecordModel> deployments,
+) {
+  final latestVer = radar.getStringValue('latest_version');
+  final latestCommit = radar.getStringValue('latest_commit');
+  if (latestVer.isEmpty && latestCommit.isEmpty) return null;
+  for (final d in deployments) {
+    if (d.getStringValue('status') == 'success' &&
+        _deploymentMatchesRadar(radar, d)) {
+      return d;
+    }
+  }
+  return null;
+}
+
+RadarHealth evaluateRadarHealth(
+  RecordModel radar,
+  RecordModel? latestDep, {
+  List<RecordModel> deployments = const [],
+}) {
+  final newest = latestDep ?? (deployments.isNotEmpty ? deployments.first : null);
+  if (newest == null) return RadarHealth.idle;
+
+  final latestVer = radar.getStringValue('latest_version');
+  final latestCommit = radar.getStringValue('latest_commit');
+  final hasTarget = latestVer.isNotEmpty || latestCommit.isNotEmpty;
+
+  final depStatus = newest.getStringValue('status');
+  if (depStatus == 'in_progress') {
+    if (!hasTarget || _deploymentMatchesRadar(radar, newest)) {
+      return RadarHealth.inProgress;
+    }
+    if (findMatchingSuccessDeployment(radar, deployments) != null) {
+      return RadarHealth.upToDate;
+    }
+    return RadarHealth.inProgress;
+  }
+  if (depStatus == 'failed') {
+    if (!hasTarget || _deploymentMatchesRadar(radar, newest)) {
+      return RadarHealth.failed;
+    }
+    if (findMatchingSuccessDeployment(radar, deployments) != null) {
+      return RadarHealth.upToDate;
+    }
+    return RadarHealth.failed;
+  }
   if (depStatus == 'success') {
-    final latestVer = radar.getStringValue('latest_version');
-    final latestCommit = radar.getStringValue('latest_commit');
-    if (latestVer.isEmpty && latestCommit.isEmpty) {
+    if (!hasTarget) {
       return RadarHealth.synced;
     }
-    final matched = versionsMatch(
-      latestDep.getStringValue('version'),
-      latestDep.getStringValue('commit_sha'),
-      latestVer,
-      latestCommit,
-    );
-    return matched ? RadarHealth.upToDate : RadarHealth.outdated;
+    if (_deploymentMatchesRadar(radar, newest) ||
+        findMatchingSuccessDeployment(radar, deployments) != null) {
+      return RadarHealth.upToDate;
+    }
+    return RadarHealth.outdated;
+  }
+  if (hasTarget && findMatchingSuccessDeployment(radar, deployments) != null) {
+    return RadarHealth.upToDate;
   }
   return RadarHealth.idle;
 }

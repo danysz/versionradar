@@ -69,6 +69,46 @@ void main() {
       expect(evaluateRadarHealth(radar, failedDep), RadarHealth.failed);
       expect(evaluateRadarHealth(radar, null), RadarHealth.idle);
     });
+
+    test(
+      'reports upToDate when a matching successful deployment exists in history',
+      () {
+        final radar = RecordModel({
+          'id': 'r1',
+          'latest_version': '64b342a',
+          'latest_commit': '64b342a3cbd7b55c0b3df02e34be31884b5f2746',
+        });
+        final newerReleaseDep = RecordModel({
+          'id': 'd-rel',
+          'status': 'success',
+          'version': '055c900',
+          'commit_sha': '055c90094651eff51f34fe6696c3c4051248e904',
+        });
+        final matchingCiDep = RecordModel({
+          'id': 'd-ci',
+          'status': 'success',
+          'version': '64b342a',
+          'commit_sha': '64b342a3cbd7b55c0b3df02e34be31884b5f2746',
+        });
+
+        expect(
+          evaluateRadarHealth(
+            radar,
+            newerReleaseDep,
+            deployments: [newerReleaseDep, matchingCiDep],
+          ),
+          RadarHealth.upToDate,
+        );
+        expect(
+          evaluateRadarHealth(
+            radar,
+            null,
+            deployments: [newerReleaseDep, matchingCiDep],
+          ),
+          RadarHealth.upToDate,
+        );
+      },
+    );
   });
 
   group('DisplayFormat', () {

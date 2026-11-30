@@ -27,6 +27,8 @@ class _RadarsPageState extends State<RadarsPage> {
   List<RecordModel> _radars = [];
   Set<String> _enabledPlugins = {};
   final Map<String, RecordModel> _latest = {}; // radar id -> newest deployment
+  final Map<String, List<RecordModel>> _deps =
+      {}; // radar id -> deployments sorted -timestamp
   Object? _error;
   bool _loading = true;
   bool _syncing = false;
@@ -75,22 +77,39 @@ class _RadarsPageState extends State<RadarsPage> {
 
   void _trackDep(RecordModel d) {
     final id = d.getStringValue('product');
-    final cur = _latest[id];
-    if (cur == null ||
-        d
-                .getStringValue('timestamp')
-                .compareTo(cur.getStringValue('timestamp')) >=
-            0) {
-      _latest[id] = d;
-    }
+    if (id.isEmpty) return;
+    final list = _deps.putIfAbsent(id, () => []);
+    list.removeWhere((x) => x.id == d.id);
+    list.add(d);
+    list.sort(
+      (a, b) =>
+          b.getStringValue('timestamp').compareTo(a.getStringValue('timestamp')),
+    );
+    _latest[id] = list.first;
   }
 
   Future<void> _init() async {
     try {
       _unsubDeps = await pb.collection('deployments').subscribe('*', (e) {
-        if (e.record != null && e.action != 'delete' && mounted) {
-          setState(() => _trackDep(e.record!));
-        }
+        final rec = e.record;
+        if (rec == null || !mounted) return;
+        setState(() {
+          if (e.action == 'delete') {
+            final id = rec.getStringValue('product');
+            final list = _deps[id];
+            if (list != null) {
+              list.removeWhere((x) => x.id == rec.id);
+              if (list.isEmpty) {
+                _deps.remove(id);
+                _latest.remove(id);
+              } else {
+                _latest[id] = list.first;
+              }
+            }
+          } else {
+            _trackDep(rec);
+          }
+        });
       });
       _unsubRadars = await pb.collection('products').subscribe('*', (e) {
         final r = e.record;
@@ -99,6 +118,7 @@ class _RadarsPageState extends State<RadarsPage> {
           if (e.action == 'delete') {
             _radars.removeWhere((x) => x.id == r.id);
             _latest.remove(r.id);
+            _deps.remove(r.id);
           } else {
             final idx = _radars.indexWhere((x) => x.id == r.id);
             if (idx >= 0) {
@@ -144,6 +164,8 @@ class _RadarsPageState extends State<RadarsPage> {
       _enabledPlugins = {
         for (final p in plugins) p.getStringValue('plugin_name'),
       };
+      _deps.clear();
+      _latest.clear();
       for (final d in deps.items) {
         _trackDep(d);
       }
@@ -559,6 +581,7 @@ class _RadarsPageState extends State<RadarsPage> {
     if (ok == true) {
       await pb.collection('products').delete(r.id);
       _latest.remove(r.id);
+      _deps.remove(r.id);
       await _load();
       if (mounted) showAppToast(context, 'Deleted "$name"');
     }
@@ -568,7 +591,12 @@ class _RadarsPageState extends State<RadarsPage> {
     final q = _search.trim().toLowerCase();
     return _radars.where((r) {
       if (_healthFilter != null &&
-          evaluateRadarHealth(r, _latest[r.id]) != _healthFilter) {
+          evaluateRadarHealth(
+                r,
+                _latest[r.id],
+                deployments: _deps[r.id] ?? const [],
+              ) !=
+              _healthFilter) {
         return false;
       }
       if (q.isEmpty) return true;
@@ -587,7 +615,11 @@ class _RadarsPageState extends State<RadarsPage> {
   Widget _kpiStrip() {
     var upToDate = 0, outdated = 0, inProgress = 0, failed = 0;
     for (final r in _radars) {
-      switch (evaluateRadarHealth(r, _latest[r.id])) {
+      switch (evaluateRadarHealth(
+        r,
+        _latest[r.id],
+        deployments: _deps[r.id] ?? const [],
+      )) {
         case RadarHealth.upToDate:
         case RadarHealth.synced:
           upToDate++;
@@ -779,16 +811,22 @@ class _RadarsPageState extends State<RadarsPage> {
 
   Widget _radarCard(RecordModel r) {
     final d = _latest[r.id];
+    final deps = _deps[r.id] ?? const [];
     final plugin = r.getStringValue('plugin_name');
     final sourcePlugin = r.getStringValue('source_plugin');
     final targetLabel = DisplayFormat.radarTargetLabel(r);
     final webhookLive = r.getBoolValue('webhook_connected');
     final needsCreds = plugin.isNotEmpty && !_enabledPlugins.contains(plugin);
 
-    final health = evaluateRadarHealth(r, d);
+    final health = evaluateRadarHealth(r, d, deployments: deps);
+    final displayDep = (health == RadarHealth.upToDate)
+        ? (findMatchingSuccessDeployment(r, deps) ?? d)
+        : d;
     final (hLabel, hIcon, hColor) = healthBadge(health);
 
-    final depVerFmt = DisplayFormat.version(d?.getStringValue('version') ?? '');
+    final depVerFmt = DisplayFormat.version(
+      displayDep?.getStringValue('version') ?? '',
+    );
     final gitVerFmt = DisplayFormat.version(
       r.getStringValue('latest_version'),
     );

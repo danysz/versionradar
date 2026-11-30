@@ -276,14 +276,17 @@ class _DeploymentsPageState extends State<DeploymentsPage> {
 
   Widget _headerCard() {
     final latestDep = _items.isNotEmpty ? _items.first : null;
-    final health = evaluateRadarHealth(_radar, latestDep);
+    final health = evaluateRadarHealth(_radar, latestDep, deployments: _items);
+    final displayDep = (health == RadarHealth.upToDate)
+        ? (findMatchingSuccessDeployment(_radar, _items) ?? latestDep)
+        : latestDep;
     final (hLabel, hIcon, hColor) = healthBadge(health);
     final plugin = _radar.getStringValue('plugin_name');
     final targetLabel = DisplayFormat.radarTargetLabel(_radar);
     final sourcePlugin = _radar.getStringValue('source_plugin');
     final sourceRepo = DisplayFormat.sourceTargetLabel(_radar);
     final depVerFmt = DisplayFormat.version(
-      latestDep?.getStringValue('version') ?? '',
+      displayDep?.getStringValue('version') ?? '',
     );
     final gitVerFmt = DisplayFormat.version(
       _radar.getStringValue('latest_version'),
