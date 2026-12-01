@@ -32,7 +32,42 @@ func (Plugin) ConfigFields() []core.Field {
 
 func (Plugin) TargetFields() []core.Field {
 	return []core.Field{
-		{Key: "project_id", Label: "Project ID or Name", Help: "e.g. prj_... or my-web-app"},
+		{Key: "project_id", Label: "Project ID or Name", Help: "e.g. prj_..., my-web-app, or Vercel project URL"},
+		{Key: "target", Label: "Environment (optional)", Options: []string{"", "production", "preview"}, Help: "production or preview (leave empty for all deployments)", Optional: true},
+	}
+}
+
+func normalizeProjectID(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if u, err := url.Parse(s); err == nil {
+			host := strings.ToLower(u.Hostname())
+			if host == "vercel.com" || host == "www.vercel.com" {
+				var segs []string
+				for _, p := range strings.Split(u.Path, "/") {
+					if p != "" {
+						segs = append(segs, p)
+					}
+				}
+				if len(segs) >= 2 {
+					return segs[1]
+				}
+			}
+		}
+	}
+	return s
+}
+
+func vercelErrorEvent(productID, extSuffix, msg string) core.DeploymentEvent {
+	return core.DeploymentEvent{
+		ProductID:  productID,
+		ExternalID: "vercel-error:" + extSuffix,
+		Platform:   "vercel",
+		Status:     core.StatusFailed,
+		Stage:      "error",
+		Progress:   100,
+		Message:    msg,
+		Timestamp:  time.Now().UTC(),
 	}
 }
 
@@ -124,14 +159,21 @@ func (Plugin) ParseWebhook(body []byte, _ map[string]any) (*core.DeploymentEvent
 }
 
 func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
-	hdr := authHeaders(core.Str(cfg, "api_token"))
+	tok := strings.TrimSpace(core.Str(cfg, "api_token"))
+	if tok == "" {
+		return nil, errors.New("api_token is required")
+	}
+	hdr := authHeaders(tok)
 	tq := teamQuery(cfg)
 	var out []core.DeploymentEvent
 	for _, t := range core.Targets(cfg) {
-		proj := strings.TrimSpace(core.Str(t, "project_id"))
+		pid := core.Str(t, "product")
+		proj := normalizeProjectID(core.Str(t, "project_id"))
 		if proj == "" {
+			out = append(out, vercelErrorEvent(pid, pid, "project_id is required"))
 			continue
 		}
+		wantEnv := strings.ToLower(strings.TrimSpace(core.Str(t, "target")))
 		var resp struct {
 			Deployments []struct {
 				UID     string            `json:"uid"`
@@ -143,10 +185,17 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			} `json:"deployments"`
 		}
 		u := fmt.Sprintf("%s/v6/deployments?projectId=%s&limit=10%s", baseURL, url.QueryEscape(proj), tq)
+		if wantEnv != "" {
+			u += "&target=" + url.QueryEscape(wantEnv)
+		}
 		if err := core.Do(ctx, core.DefaultClient, http.MethodGet, u, hdr, &resp); err != nil {
-			return out, err
+			out = append(out, vercelErrorEvent(pid, proj, err.Error()))
+			continue
 		}
 		for _, d := range resp.Deployments {
+			if wantEnv != "" && strings.ToLower(d.Target) != wantEnv {
+				continue
+			}
 			st := d.Ready
 			if st == "" {
 				st = d.State
@@ -163,12 +212,18 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			if d.Target != "" && msg != "" {
 				msg = d.Target + ": " + strings.Split(msg, "\n")[0]
 			}
+			if msg == "" {
+				msg = strings.TrimSpace(d.Target + " deployment")
+			}
+			if msg == "" {
+				msg = stage
+			}
 			var ts time.Time
 			if d.Created > 0 {
 				ts = time.UnixMilli(d.Created)
 			}
 			out = append(out, core.DeploymentEvent{
-				ProductID:  core.Str(t, "product"),
+				ProductID:  pid,
 				ExternalID: d.UID,
 				Platform:   "vercel",
 				Status:     status,
@@ -185,7 +240,7 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 }
 
 func (Plugin) WebhookPlan(webhookURL, _ string, target map[string]any) core.WebhookStatus {
-	proj := core.Str(target, "project_id")
+	proj := normalizeProjectID(core.Str(target, "project_id"))
 	cli := fmt.Sprintf(
 		`curl -X POST "https://api.vercel.com/v1/webhooks" -H "Authorization: Bearer $VERCEL_TOKEN" -H "Content-Type: application/json" -d '{"url":"%s","events":["deployment.created","deployment.succeeded","deployment.error","deployment.canceled"],"projectIds":["%s"]}'`,
 		webhookURL, proj,
@@ -202,13 +257,26 @@ func (Plugin) WebhookPlan(webhookURL, _ string, target map[string]any) core.Webh
 }
 
 func (Plugin) ConnectWebhook(ctx context.Context, cfg, target map[string]any, webhookURL, _ string) (string, error) {
-	proj := strings.TrimSpace(core.Str(target, "project_id"))
+	proj := normalizeProjectID(core.Str(target, "project_id"))
 	if proj == "" {
 		return "", errors.New("project_id is required")
 	}
 	hdr := authHeaders(core.Str(cfg, "api_token"))
+	tid := strings.TrimSpace(core.Str(cfg, "team_id"))
+	if !strings.HasPrefix(proj, "prj_") {
+		projURL := fmt.Sprintf("%s/v9/projects/%s", baseURL, url.PathEscape(proj))
+		if tid != "" {
+			projURL += "?teamId=" + url.QueryEscape(tid)
+		}
+		var resolved struct {
+			ID string `json:"id"`
+		}
+		if err := core.Do(ctx, core.DefaultClient, http.MethodGet, projURL, hdr, &resolved); err == nil && resolved.ID != "" {
+			proj = resolved.ID
+		}
+	}
 	u := baseURL + "/v1/webhooks"
-	if tid := strings.TrimSpace(core.Str(cfg, "team_id")); tid != "" {
+	if tid != "" {
 		u += "?teamId=" + url.QueryEscape(tid)
 	}
 	var created struct {
