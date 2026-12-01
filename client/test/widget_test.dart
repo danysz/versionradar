@@ -131,6 +131,10 @@ void main() {
     test('humanizes provider stages and extracts cloudflare env/branch', () {
       expect(DisplayFormat.stage('READY_FOR_SALE'), 'Live on App Store');
       expect(DisplayFormat.stage('clone_repo'), 'Cloning Repo');
+      expect(DisplayFormat.stage('WAITING_FOR_REVIEW'), 'Waiting for Review');
+      expect(DisplayFormat.stage('READY_FOR_REVIEW'), 'Ready for Review');
+      expect(DisplayFormat.stage('IN_REVIEW'), 'In Review');
+      expect(DisplayFormat.stage('METADATA_REJECTED'), 'Metadata Rejected');
       final cf = DisplayFormat.deploymentMessage(
         'production main: Fix OAuth redirect\nExtra details',
         'cloudflare',

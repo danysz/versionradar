@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -82,7 +83,8 @@ func mapState(state string) string {
 	switch {
 	case state == "READY_FOR_SALE" || state == "READY_FOR_DISTRIBUTION" || state == "VALID":
 		return core.StatusSuccess
-	case strings.Contains(state, "REJECTED") || state == "INVALID_BINARY" || state == "FAILED":
+	case strings.Contains(state, "REJECTED") || state == "INVALID_BINARY" || state == "FAILED" ||
+		state == "REMOVED_FROM_SALE" || state == "DEVELOPER_REMOVED_FROM_SALE":
 		return core.StatusFailed
 	}
 	return core.StatusInProgress
@@ -92,16 +94,20 @@ func stateProgress(state string) (string, int) {
 	switch state {
 	case "READY_FOR_SALE", "READY_FOR_DISTRIBUTION":
 		return "live", 100
-	case "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE":
+	case "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE", "ACCEPTED":
 		return "approved", 85
 	case "IN_REVIEW":
 		return "in_review", 65
+	case "READY_FOR_REVIEW":
+		return "ready_for_review", 55
 	case "WAITING_FOR_REVIEW", "WAITING_FOR_EXPORT_COMPLIANCE":
 		return "waiting_for_review", 40
 	case "PROCESSING", "PROCESSING_FOR_APP_STORE":
 		return "processing", 25
 	case "PREPARE_FOR_SUBMISSION":
 		return "preparing", 15
+	case "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE":
+		return "removed_from_sale", 100
 	default:
 		if strings.Contains(state, "REJECTED") || state == "INVALID_BINARY" || state == "FAILED" {
 			return strings.ToLower(state), 100
@@ -112,15 +118,15 @@ func stateProgress(state string) (string, int) {
 
 func (Plugin) ConfigFields() []core.Field {
 	return []core.Field{
-		{Key: "issuer_id", Label: "Issuer ID"},
-		{Key: "key_id", Label: "Key ID"},
-		{Key: "private_key", Label: "Private key (.p8 contents)", Secret: true, Multiline: true},
+		{Key: "issuer_id", Label: "Issuer ID", Help: "App Store Connect > Users and Access > Integrations > App Store Connect API"},
+		{Key: "key_id", Label: "Key ID", Help: "10-character Key ID for your .p8 API key"},
+		{Key: "private_key", Label: "Private key (.p8 contents)", Help: "Paste the full contents of AuthKey_XXXXXX.p8", Secret: true, Multiline: true},
 	}
 }
 
 func (Plugin) TargetFields() []core.Field {
 	return []core.Field{
-		{Key: "app_id", Label: "App ID (numeric)"},
+		{Key: "app_id", Label: "App ID or Bundle ID", Help: "Numeric Apple ID (e.g. 6441234567) or Bundle ID (e.g. com.example.app) from App Store Connect"},
 	}
 }
 
@@ -156,6 +162,55 @@ func token(issuer, keyID, pemKey string) (string, error) {
 	return signing + "." + enc(sig), nil
 }
 
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveAppID returns a numeric App Store Connect app ID, looking up Bundle IDs via /v1/apps when non-numeric.
+func resolveAppID(ctx context.Context, jwt, rawID string) (string, error) {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
+		return "", errors.New("app_id is required")
+	}
+	if isDigits(rawID) {
+		return rawID, nil
+	}
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	u := fmt.Sprintf("%s/v1/apps?filter[bundleId]=%s&limit=1", baseURL, url.QueryEscape(rawID))
+	if err := core.Do(ctx, core.DefaultClient, http.MethodGet, u, map[string]string{"Authorization": "Bearer " + jwt}, &resp); err != nil {
+		return "", err
+	}
+	if len(resp.Data) == 0 {
+		return "", fmt.Errorf("no App Store app found for bundle id %q", rawID)
+	}
+	return resp.Data[0].ID, nil
+}
+
+func targetErrorEvent(t map[string]any, err error) core.DeploymentEvent {
+	return core.DeploymentEvent{
+		ProductID:  core.Str(t, "product"),
+		ExternalID: "appstore-error:" + core.Str(t, "app_id"),
+		Platform:   "appstore",
+		Status:     core.StatusFailed,
+		Stage:      "error",
+		Progress:   100,
+		Message:    err.Error(),
+		Timestamp:  time.Now().UTC(),
+	}
+}
+
 func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
 	jwt, err := token(core.Str(cfg, "issuer_id"), core.Str(cfg, "key_id"), core.Str(cfg, "private_key"))
 	if err != nil {
@@ -163,6 +218,11 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 	}
 	var out []core.DeploymentEvent
 	for _, t := range core.Targets(cfg) {
+		appID, err := resolveAppID(ctx, jwt, core.Str(t, "app_id"))
+		if err != nil {
+			out = append(out, targetErrorEvent(t, err))
+			continue
+		}
 		var resp struct {
 			Data []struct {
 				ID         string `json:"id"`
@@ -173,9 +233,21 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 				} `json:"attributes"`
 			} `json:"data"`
 		}
-		u := fmt.Sprintf("%s/v1/apps/%s/appStoreVersions?limit=5", baseURL, url.PathEscape(core.Str(t, "app_id")))
+		u := fmt.Sprintf("%s/v1/apps/%s/appStoreVersions?limit=50", baseURL, url.PathEscape(appID))
 		if err := core.Do(ctx, core.DefaultClient, http.MethodGet, u, map[string]string{"Authorization": "Bearer " + jwt}, &resp); err != nil {
-			return out, err
+			out = append(out, targetErrorEvent(t, err))
+			continue
+		}
+		sort.SliceStable(resp.Data, func(i, j int) bool {
+			ti, errI := time.Parse(time.RFC3339, resp.Data[i].Attributes.Created)
+			tj, errJ := time.Parse(time.RFC3339, resp.Data[j].Attributes.Created)
+			if errI != nil || errJ != nil {
+				return errI == nil && errJ != nil
+			}
+			return ti.After(tj)
+		})
+		if len(resp.Data) > 5 {
+			resp.Data = resp.Data[:5]
 		}
 		for _, d := range resp.Data {
 			ts, _ := time.Parse(time.RFC3339, d.Attributes.Created)
@@ -215,11 +287,15 @@ func (Plugin) WebhookPlan(webhookURL, secret string, target map[string]any) core
 
 // ConnectWebhook registers a webhook via the App Store Connect API (requires Admin/Account Holder API key).
 func (Plugin) ConnectWebhook(ctx context.Context, cfg, target map[string]any, webhookURL, secret string) (string, error) {
-	appID := strings.TrimSpace(core.Str(target, "app_id"))
-	if appID == "" {
+	rawID := strings.TrimSpace(core.Str(target, "app_id"))
+	if rawID == "" {
 		return "", errors.New("app_id is required")
 	}
 	jwt, err := token(core.Str(cfg, "issuer_id"), core.Str(cfg, "key_id"), core.Str(cfg, "private_key"))
+	if err != nil {
+		return "", err
+	}
+	appID, err := resolveAppID(ctx, jwt, rawID)
 	if err != nil {
 		return "", err
 	}
