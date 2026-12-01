@@ -135,6 +135,13 @@ void main() {
       expect(DisplayFormat.stage('READY_FOR_REVIEW'), 'Ready for Review');
       expect(DisplayFormat.stage('IN_REVIEW'), 'In Review');
       expect(DisplayFormat.stage('METADATA_REJECTED'), 'Metadata Rejected');
+      expect(
+        DisplayFormat.stage('production:inProgress'),
+        'Production · In Progress',
+      );
+      expect(DisplayFormat.stage('production:completed'), 'Production · Live');
+      expect(DisplayFormat.stage('beta:draft'), 'Beta · Draft');
+      expect(DisplayFormat.stage('production:halted'), 'Production · Halted');
       final cf = DisplayFormat.deploymentMessage(
         'production main: Fix OAuth redirect\nExtra details',
         'cloudflare',

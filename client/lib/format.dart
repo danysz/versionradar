@@ -79,7 +79,24 @@ class DisplayFormat {
       'STARTED': 'Started',
     };
     if (known.containsKey(upper)) return known[upper]!;
-    // Handle track:status like "production:completed" or "step (2/5)"
+    // Handle track:status like "production:completed" or "production:inProgress"
+    if (s.contains(':')) {
+      final idx = s.indexOf(':');
+      final track = s.substring(0, idx).trim();
+      final st = s.substring(idx + 1).trim();
+      if (track.isNotEmpty && st.isNotEmpty) {
+        const trackStatuses = {
+          'completed': 'Live',
+          'inprogress': 'In Progress',
+          'draft': 'Draft',
+          'halted': 'Halted',
+        };
+        final statusLabel = trackStatuses[st.toLowerCase()] ?? stage(st);
+        final trackLabel = _capitalize(track);
+        return '$trackLabel · $statusLabel';
+      }
+    }
+    // Handle generic strings like "step (2/5)"
     final cleaned = s
         .replaceAll(':', ' · ')
         .replaceAll('_', ' ')
