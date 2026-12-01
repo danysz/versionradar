@@ -34,7 +34,7 @@ func (Plugin) ConfigFields() []core.Field {
 
 func (Plugin) TargetFields() []core.Field {
 	return []core.Field{
-		{Key: "project_ref", Label: "Project Ref", Help: "20-char project reference ID from your Supabase URL"},
+		{Key: "project_ref", Label: "Project Ref", Help: "20-char project ref or Supabase URL (e.g. abcdefghijklmnopqrst)"},
 		{
 			Key:      "resource",
 			Label:    "What to track",
@@ -76,20 +76,69 @@ func mapProjectStatus(s string) (status, stage string, progress int) {
 	}
 }
 
+func normalizeProjectRef(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if u, err := url.Parse(s); err == nil {
+			host := strings.ToLower(u.Hostname())
+			if strings.HasSuffix(host, ".supabase.co") {
+				if sub, _, _ := strings.Cut(host, "."); sub != "" {
+					return sub
+				}
+			}
+			if host == "supabase.com" {
+				if _, after, ok := strings.Cut(u.Path, "/project/"); ok {
+					if seg, _, _ := strings.Cut(after, "/"); seg != "" {
+						return seg
+					}
+				}
+			}
+		}
+	}
+	return s
+}
+
+func targetErrorEvent(pid, ref string, err error) core.DeploymentEvent {
+	return core.DeploymentEvent{
+		ProductID:  pid,
+		ExternalID: "supabase-error:" + ref,
+		Platform:   "supabase",
+		Status:     core.StatusFailed,
+		Stage:      "error",
+		Progress:   100,
+		Message:    err.Error(),
+		Timestamp:  time.Now().UTC(),
+	}
+}
+
 func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
-	hdr := headers(core.Str(cfg, "access_token"))
+	tok := strings.TrimSpace(core.Str(cfg, "access_token"))
+	if tok == "" {
+		return nil, errors.New("access_token is required")
+	}
+	hdr := headers(tok)
 	var out []core.DeploymentEvent
 
 	for _, t := range core.Targets(cfg) {
-		ref := strings.TrimSpace(core.Str(t, "project_ref"))
+		pid := core.Str(t, "product")
+		ref := normalizeProjectRef(core.Str(t, "project_ref"))
 		if ref == "" {
+			out = append(out, core.DeploymentEvent{
+				ProductID:  pid,
+				ExternalID: "supabase-error:" + pid,
+				Platform:   "supabase",
+				Status:     core.StatusFailed,
+				Stage:      "error",
+				Progress:   100,
+				Message:    "project_ref is required",
+				Timestamp:  time.Now().UTC(),
+			})
 			continue
 		}
 		res := strings.ToLower(strings.TrimSpace(core.Str(t, "resource")))
 		if res == "" {
 			res = "migrations"
 		}
-		pid := core.Str(t, "product")
 
 		switch res {
 		case "migrations":
@@ -99,7 +148,8 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			}
 			u := fmt.Sprintf("%s/projects/%s/database/migrations", baseURL, url.PathEscape(ref))
 			if err := core.Do(ctx, core.DefaultClient, http.MethodGet, u, hdr, &migs); err != nil {
-				return out, err
+				out = append(out, targetErrorEvent(pid, ref, err))
+				continue
 			}
 			// Sort newest migration first and take top 10.
 			sort.Slice(migs, func(i, j int) bool { return migs[i].Version > migs[j].Version })
@@ -135,16 +185,20 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			}
 			u := fmt.Sprintf("%s/projects/%s/functions", baseURL, url.PathEscape(ref))
 			if err := core.Do(ctx, core.DefaultClient, http.MethodGet, u, hdr, &fns); err != nil {
-				return out, err
+				out = append(out, targetErrorEvent(pid, ref, err))
+				continue
 			}
 			filterSlug := strings.TrimSpace(core.Str(t, "function_slug"))
 			for _, f := range fns {
 				if filterSlug != "" && f.Slug != filterSlug {
 					continue
 				}
-				st := core.StatusSuccess
-				if !strings.EqualFold(f.Status, "ACTIVE") {
-					st = core.StatusFailed
+				st, prog := core.StatusFailed, 100
+				switch strings.ToUpper(f.Status) {
+				case "ACTIVE":
+					st, prog = core.StatusSuccess, 100
+				case "DEPLOYING", "REMOVING":
+					st, prog = core.StatusInProgress, 55
 				}
 				var ts time.Time
 				if f.UpdatedAt > 0 {
@@ -157,7 +211,7 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 					Status:     st,
 					Version:    fmt.Sprintf("v%d", f.Version),
 					Stage:      strings.ToLower(f.Status),
-					Progress:   100,
+					Progress:   prog,
 					Message:    fmt.Sprintf("Edge function %s", f.Slug),
 					Timestamp:  ts,
 				})
@@ -175,7 +229,8 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			}
 			u := fmt.Sprintf("%s/projects/%s", baseURL, url.PathEscape(ref))
 			if err := core.Do(ctx, core.DefaultClient, http.MethodGet, u, hdr, &proj); err != nil {
-				return out, err
+				out = append(out, targetErrorEvent(pid, ref, err))
+				continue
 			}
 			st, stage, prog := mapProjectStatus(proj.Status)
 			ver := proj.Database.Version
@@ -191,6 +246,7 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 				Stage:      stage,
 				Progress:   prog,
 				Message:    fmt.Sprintf("%s (%s)", proj.Name, proj.Region),
+				Timestamp:  time.Now().UTC(),
 			})
 		}
 	}
