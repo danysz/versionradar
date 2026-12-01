@@ -35,8 +35,30 @@ func (Plugin) ConfigFields() []core.Field {
 
 func (Plugin) TargetFields() []core.Field {
 	return []core.Field{
-		{Key: "app_name", Label: "Heroku App Name", Help: "App name or UUID, e.g. my-api-prod"},
+		{Key: "app_name", Label: "Heroku App Name", Help: "App name, UUID, or Heroku URL (e.g. my-api-prod)"},
 	}
+}
+
+func normalizeAppName(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if u, err := url.Parse(s); err == nil {
+			host := u.Hostname()
+			lowerHost := strings.ToLower(host)
+			if strings.HasSuffix(lowerHost, ".herokuapp.com") {
+				if label, _, _ := strings.Cut(host, "."); label != "" {
+					return label
+				}
+			}
+			if lowerHost == "dashboard.heroku.com" && strings.HasPrefix(u.Path, "/apps/") {
+				rest := strings.TrimPrefix(u.Path, "/apps/")
+				if seg, _, _ := strings.Cut(rest, "/"); seg != "" {
+					return seg
+				}
+			}
+		}
+	}
+	return s
 }
 
 var baseURL = "https://api.heroku.com"
@@ -204,10 +226,23 @@ func extractDeployCommit(desc string) string {
 // CheckStatus polls both Heroku releases and builds to capture published versions, commit SHAs, and active/failed builds.
 func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.DeploymentEvent, error) {
 	tok := core.Str(cfg, "api_token")
+	if strings.TrimSpace(tok) == "" {
+		return nil, errors.New("api_token is required")
+	}
 	var out []core.DeploymentEvent
 	for _, t := range core.Targets(cfg) {
-		app := strings.TrimSpace(core.Str(t, "app_name"))
+		app := normalizeAppName(core.Str(t, "app_name"))
 		if app == "" {
+			out = append(out, core.DeploymentEvent{
+				ProductID:  core.Str(t, "product"),
+				ExternalID: "heroku-error:" + core.Str(t, "product"),
+				Platform:   "heroku",
+				Status:     core.StatusFailed,
+				Stage:      "error",
+				Progress:   100,
+				Message:    "app_name is required",
+				Timestamp:  time.Now().UTC(),
+			})
 			continue
 		}
 		var builds []struct {
@@ -268,15 +303,29 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 			Status      string `json:"status"`
 			Description string `json:"description"`
 			CreatedAt   string `json:"created_at"`
+			UpdatedAt   string `json:"updated_at"`
 		}
 		relURL := fmt.Sprintf("%s/apps/%s/releases", baseURL, url.PathEscape(app))
 		if err := core.Do(ctx, core.DefaultClient, http.MethodGet, relURL,
 			headers(tok, map[string]string{"Range": "version ..; order=desc, max=10"}), &releases); err != nil {
-			return out, err
+			out = append(out, core.DeploymentEvent{
+				ProductID:  core.Str(t, "product"),
+				ExternalID: "heroku-error:" + app,
+				Platform:   "heroku",
+				Status:     core.StatusFailed,
+				Stage:      "error",
+				Progress:   100,
+				Message:    err.Error(),
+				Timestamp:  time.Now().UTC(),
+			})
+			continue
 		}
 		for _, r := range releases {
 			status, stage, prog := mapReleaseStatus(r.Status)
-			ts, _ := time.Parse(time.RFC3339, r.CreatedAt)
+			ts, _ := time.Parse(time.RFC3339, r.UpdatedAt)
+			if ts.IsZero() {
+				ts, _ = time.Parse(time.RFC3339, r.CreatedAt)
+			}
 			ver := fmt.Sprintf("v%d", r.Version)
 			srcVer := buildVersionByRelease[r.ID]
 			commitSHA := ""
@@ -310,7 +359,7 @@ func (Plugin) CheckStatus(ctx context.Context, cfg map[string]any) ([]core.Deplo
 }
 
 func (Plugin) WebhookPlan(webhookURL, secret string, target map[string]any) core.WebhookStatus {
-	app := core.Str(target, "app_name")
+	app := normalizeAppName(core.Str(target, "app_name"))
 	cli := fmt.Sprintf(
 		`heroku webhooks:add -i api:build,api:release -l notify -s '%s' -u '%s' -a '%s'`,
 		secret, webhookURL, app,
@@ -328,7 +377,7 @@ func (Plugin) WebhookPlan(webhookURL, secret string, target map[string]any) core
 
 // ConnectWebhook creates (or reuses) a Heroku App Webhook subscribed to api:build and api:release.
 func (Plugin) ConnectWebhook(ctx context.Context, cfg, target map[string]any, webhookURL, secret string) (string, error) {
-	app := strings.TrimSpace(core.Str(target, "app_name"))
+	app := normalizeAppName(core.Str(target, "app_name"))
 	if app == "" {
 		return "", errors.New("app_name is required")
 	}

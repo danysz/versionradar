@@ -95,3 +95,86 @@ func TestCheckStatusAndConnectWebhook(t *testing.T) {
 		t.Fatalf("connect webhook failed: id=%q created=%v err=%v", id, createdHook, err)
 	}
 }
+
+func TestNormalizeAppName(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "my-app", want: "my-app"},
+		{in: "  my-app/  ", want: "my-app"},
+		{in: "https://my-app.herokuapp.com", want: "my-app"},
+		{in: "https://my-app.herokuapp.com/", want: "my-app"},
+		{in: "https://dashboard.heroku.com/apps/my-app/settings", want: "my-app"},
+		{in: "https://dashboard.heroku.com/apps/my-app", want: "my-app"},
+	}
+	for _, tc := range cases {
+		if got := normalizeAppName(tc.in); got != tc.want {
+			t.Errorf("normalizeAppName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCheckStatusMissingToken(t *testing.T) {
+	p := Plugin{}
+	if _, err := p.CheckStatus(context.Background(), map[string]any{
+		"api_token": "   ",
+		"targets":   []any{map[string]any{"product": "prod1", "app_name": "my-app"}},
+	}); err == nil {
+		t.Fatal("expected error for missing api_token")
+	}
+}
+
+func TestCheckStatusPerAppErrorIsolation(t *testing.T) {
+	orig := core.DefaultClient
+	defer func() { core.DefaultClient = orig }()
+
+	core.DefaultClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") != "Bearer tok" {
+				return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/apps/missing-app/builds":
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{"id":"not_found"}`))}, nil
+			case r.Method == http.MethodGet && r.URL.Path == "/apps/missing-app/releases":
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{"id":"not_found"}`))}, nil
+			case r.Method == http.MethodGet && r.URL.Path == "/apps/my-app/builds":
+				body := `[{"id":"b1","status":"succeeded","source_blob":{"version":"deadbeef1234"},"release":{"id":"r10"}},{"id":"b2","status":"pending","source_blob":{"version":"cafebabe1234"}}]`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			case r.Method == http.MethodGet && r.URL.Path == "/apps/my-app/releases":
+				body := `[{"id":"r10","version":10,"status":"succeeded","description":"Deploy deadbeef","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:05:06Z"}]`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			default:
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+		}),
+	}
+
+	p := Plugin{}
+	evs, err := p.CheckStatus(context.Background(), map[string]any{
+		"api_token": "tok",
+		"targets": []any{
+			map[string]any{"product": "prod-err", "app_name": "missing-app"},
+			map[string]any{"product": "prod-ok", "app_name": "https://my-app.herokuapp.com"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected nil top-level error, got %v", err)
+	}
+	if len(evs) != 3 {
+		t.Fatalf("expected 3 events (1 error + 1 pending build + 1 release), got %d: %+v", len(evs), evs)
+	}
+	if evs[0].ProductID != "prod-err" || evs[0].ExternalID != "heroku-error:missing-app" || evs[0].Status != core.StatusFailed || evs[0].Stage != "error" || evs[0].Progress != 100 {
+		t.Fatalf("unexpected error event: %+v", evs[0])
+	}
+	if evs[1].ProductID != "prod-ok" || evs[1].ExternalID != "build:b2" || evs[1].Status != core.StatusInProgress {
+		t.Fatalf("unexpected build event: %+v", evs[1])
+	}
+	if evs[2].ProductID != "prod-ok" || evs[2].ExternalID != "release:r10" || evs[2].Status != core.StatusSuccess || evs[2].Version != "v10" || evs[2].CommitSHA != "deadbeef1234" {
+		t.Fatalf("unexpected release event: %+v", evs[2])
+	}
+	if evs[2].Timestamp.Format("2006-01-02T15:04:05Z") != "2026-01-02T03:05:06Z" {
+		t.Fatalf("expected updated_at timestamp, got %v", evs[2].Timestamp)
+	}
+}
